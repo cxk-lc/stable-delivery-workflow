@@ -553,6 +553,9 @@ def build_design(target, product_text, tech_text):
         )
     else:
         rows.append("| docs/tech-design.md | 缺失 | 需在阶段三补齐（模板：assets/tech-design-template.md） |")
+
+    if (Path(target) / "docs" / "database-design.md").is_file():
+        rows.append("| docs/database-design.md | 已产出 | 数据库表结构（与技术方案第 5 节互链） |")
     return rows
 
 

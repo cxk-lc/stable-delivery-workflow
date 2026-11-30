@@ -58,7 +58,7 @@
 请把刚才讨论的技术方案整理成一份文档，放在 docs 文件夹中。
 ```
 
-**用法**：配合 `assets/tech-design-template.md` 使用；只锁大方向，不要求细节完备。落成后进入阶段三→四的文档审核询问（C-10）。
+**用法**：配合 `assets/tech-design-template.md` 使用；只锁大方向，不要求细节完备。**涉及数据库时**，按 `assets/database-design-template.md` 另出 `docs/database-design.md`，并在技术方案第 5 节提供链接。落成后进入阶段三→四的文档审核询问（C-10）。
 
 ---
 
@@ -66,7 +66,7 @@
 
 ```
 请先读 AGENTS.md 了解项目规则，再读 docs/handoff-record.md 的未完成事项与下一步，
-然后读 docs/product-design.md 与 docs/tech-design.md。
+然后读 docs/product-design.md 与 docs/tech-design.md；如涉及数据库，再读 docs/database-design.md。
 按文档继续实现；实现后运行测试，并报告测试命令、结果、截图/日志和对应的 commit。
 提交前更新 docs/handoff-record.md（或说明本次为何只需执行 check --stamp）。
 ```
@@ -165,7 +165,7 @@
 - **先问再做**：阶段三完成后，必须先询问用户「是否需要审核文档」；用户选择审核时才使用本模板，选择不需要则记录选择后直接进入阶段四。
 - **只汇总不改码**：本阶段只做文档汇总、交叉检查与提问；发现文档问题回到 C-2 / C-5 修订，不得在审核阶段顺手改实现。
 - **放行权在用户**：审核结论与「开始阶段四」的指令必须由用户发出；AI 不得以"已读文档"自行判定通过。
-- **留痕**：把选择与结论写入 `docs/tech-design.md` 第 6 节（是否审核 / 审核结论 / 审核人·日期）。
+- **留痕**：把选择与结论写入 `docs/tech-design.md` 第 7 节（是否审核 / 审核结论 / 审核人·日期）。
 
 ---
 

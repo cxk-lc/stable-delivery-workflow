@@ -3,6 +3,17 @@
 本项目遵循 Keep a Changelog 精简风格；版本语义见 README「维护者指引」：
 **patch** = 勘误 / 死链 / 措辞修复；**minor** = 能力新增；**major** = 阶段模型或护栏规则变更。
 
+## [Unreleased]
+
+### Added
+- 新增 `assets/database-design-template.md`：数据库表设计文档模板（选型约定 / 表清单 / 表结构 / 索引约束 / 表关系 / 迁移方式）
+- `check_project.py` 新增 D2：技术方案声明涉及数据库时，校验 `docs/database-design.md` 存在且被技术方案链接；新增 C9 回归测试
+- `handoff_record.py` 的「关联设计文档」自动纳入已产出的数据库表设计文档
+
+### Changed
+- 阶段三：涉及数据库时必须单独产出 `docs/database-design.md`，并在技术方案「数据库表设计」一节提供跳转链接；技术方案「运行与测试方式」「文档审核」顺延为第 6 / 7 节
+- 技术方案模板、`init_project.py` 兜底、验收清单、提示词 C-5 / C-6、methodology、SKILL 与 README 同步更新
+
 ## [v1.5.0] - 2026-11-22
 
 > 本次为能力新增（minor 语义）：阶段四新增「开发进度交接记录」，阶段三→四新增「文档审核询问」闸门；交接记录支持独立调用与提交门禁。

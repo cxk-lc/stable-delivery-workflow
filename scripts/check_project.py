@@ -11,6 +11,7 @@
     G3  纳入管理   AGENTS.md 与 docs/ 已跟踪且无未提交改动
     A1  交付规则   AGENTS.md 含 commit / 测试 / 语种 三类硬规则
     D1  规格文档   docs 双文档存在且表格已填写（启发式）
+    D2  数据设计   技术方案声明涉及数据库时，表设计文档存在且被链接
     V1  验收清单   docs/acceptance-checklist.md 存在
     A2  自测命令   技术方案填写后，AGENTS.md 的运行/测试命令已填写
     H1  交接记录   阶段四起：docs/handoff-record.md 结构完整且已同步到当前 commit
@@ -87,6 +88,19 @@ def release_choice(text: str) -> str:
     if value in {"立即发布 / 仅本地留痕（打 tag 不推送）/ 跳过", "立即发布/仅本地留痕/跳过"}:
         return ""
     return value
+
+
+def db_declaration(text: str) -> str:
+    """读取技术方案「是否涉及数据库」；返回 yes / no / 空串（未声明或占位）。"""
+    m = re.search(r"^\s*-\s*是否涉及数据库\s*[:：]\s*(.*)$", text, re.M)
+    if not m:
+        return ""
+    value = re.sub(r"\s+", "", m.group(1))
+    if value.startswith("是") and "否" not in value:
+        return "yes"
+    if value.startswith("否"):
+        return "no"
+    return ""
 
 
 def load_handoff_validator():
@@ -188,6 +202,24 @@ def main() -> int:
             d_note.append(f"{rel} 表格疑似未填写")
     results.append(("D1", d_ok, "规格文档：docs 双文档存在且表格已填写" + (f"（{'；'.join(d_note)}）" if d_note else ""),
                     "见 risk-playbook D1/D8 → 补做文档（模板见 assets/）"))
+
+    # D2：技术方案声明涉及数据库时，必须产出表设计文档并与技术方案互链
+    tech_text = read_text(target / "docs" / "tech-design.md")
+    db_state = db_declaration(tech_text)
+    if db_state == "yes":
+        db_doc = target / "docs" / "database-design.md"
+        db_notes = []
+        if not db_doc.is_file():
+            db_notes.append("缺少 docs/database-design.md")
+        if "database-design.md" not in tech_text:
+            db_notes.append("技术方案未提供跳转链接")
+        note = f"（{'；'.join(db_notes)}）" if db_notes else ""
+        results.append(("D2", not db_notes, "数据库表设计：文档已产出并与技术方案互链" + note,
+                        "见 assets/database-design-template.md → 产出 docs/database-design.md，并在技术方案第 5 节链接"))
+    elif db_state == "no":
+        infos.append(("D2", "数据库表设计：技术方案声明不涉及数据库，跳过"))
+    elif doc_filled.get("docs/tech-design.md", False):
+        infos.append(("D2", "数据库表设计：尚未声明是否涉及数据库，暂不检查"))
 
     v1_ok = (target / "docs" / "acceptance-checklist.md").is_file()
     results.append(("V1", v1_ok, "验收清单：docs/acceptance-checklist.md 存在",

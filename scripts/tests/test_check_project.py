@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""check_project.py 回归测试（C1–C8）
+"""check_project.py 回归测试（C1–C9）
 
 运行方式（技能仓库根目录）:
     python -m unittest discover -s scripts/tests -v
@@ -14,6 +14,7 @@
     C6  验收开始后：V2 纳入检查并通过
     C7  发布为可选：只出提示项（V3），跳过不改变通过数与退出码
     C8  交接记录缺失：H1 失败；补齐并提交后通过（阶段四门禁）
+    C9  声明涉及数据库：缺少表设计文档时 D2 失败；补齐并提交后通过
 """
 import subprocess
 import sys
@@ -210,6 +211,34 @@ class TestCheckProject(unittest.TestCase):
             ready = run_script(SCRIPT, target)
             self.assertEqual(ready.returncode, 0, msg=ready.stdout + ready.stderr)
             self.assertIn("[✓] H1", ready.stdout)
+
+    def test_c9_database_design_required_when_declared(self):
+        """C9 声明涉及数据库：缺少表设计文档时 D2 失败；补齐并提交后通过。"""
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "app"
+            init_project(target)
+            fill_docs(target)
+            tech = target / "docs" / "tech-design.md"
+            text = tech.read_text(encoding="utf-8").replace(
+                "- 是否涉及数据库：是 / 否", "- 是否涉及数据库：是")
+            tech.write_text(text, encoding="utf-8")
+            make_handoff(target)
+            commit_all(target)
+
+            missing = run_script(SCRIPT, target)
+            self.assertEqual(missing.returncode, 1, msg=missing.stdout + missing.stderr)
+            self.assertIn("[✗] D2", missing.stdout)
+            self.assertIn("缺少 docs/database-design.md", missing.stdout)
+
+            (target / "docs" / "database-design.md").write_text(
+                "# 数据库表设计\n", encoding="utf-8")
+            make_handoff(target)
+            commit_all(target)
+
+            ready = run_script(SCRIPT, target)
+            self.assertEqual(ready.returncode, 0, msg=ready.stdout + ready.stderr)
+            self.assertIn("[✓] D2", ready.stdout)
+            self.assertIn("通过 9/9", ready.stdout)
 
 
 if __name__ == "__main__":

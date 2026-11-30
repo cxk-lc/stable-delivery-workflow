@@ -45,20 +45,20 @@ metadata:
 
 ### 阶段三 · 技术设计（How）
 
-**动作**：**新开会话**，AI 读产品文档后给技术栈建议（须含备选与取舍，C-4）→ 按 `assets/tech-design-template.md` 落成 `docs/tech-design.md`；只锁大方向。
-**DoD**：技术栈确定、备选与风险有记录。详见 methodology 阶段三。
+**动作**：**新开会话**，AI 读产品文档后给技术栈建议（须含备选与取舍，C-4）→ 按 `assets/tech-design-template.md` 落成 `docs/tech-design.md`；**涉及数据库时**，按 `assets/database-design-template.md` 单独产出 `docs/database-design.md`，并在 `docs/tech-design.md` 第 5 节「数据库表设计」提供跳转链接；只锁大方向。
+**DoD**：技术栈确定、备选与风险有记录；**涉及数据库时，数据库表设计文档已产出且与技术方案互相链接**。详见 methodology 阶段三。
 
 ### 阶段三→四 · 文档审核询问（硬动作，时机固定）
 
 **时机**：阶段二、阶段三的两份文档均达到 DoD 之后，**阶段四任何动作之前**（含交接记录 init 与实现开工）。
 **动作**：**必须显式询问一次**「是否先审核这两份文档？」——
 - **需要审核**：暂停流程，把 `docs/product-design.md` 与 `docs/tech-design.md` 交给用户逐项审核（可用 C-10 汇总要点）；**在用户明确发出继续指令（如"确认无误，开始阶段四"）之前，不得进入阶段四**；用户提出修改 → 回到阶段二 / 三修订文档，修订后重新确认；
-- **不需要**：把选择记入 `docs/tech-design.md` 第 6 节，直接进入阶段四。
-**约束**：询问不可省略；不得替用户决定是否审核；不得以"文档已确认"代替用户审核；用户未明确表态时停在闸门，不擅自开工。选择与结论记入技术方案第 6 节，便于跨会话追溯。
+- **不需要**：把选择记入 `docs/tech-design.md` 第 7 节，直接进入阶段四。
+**约束**：询问不可省略；不得替用户决定是否审核；不得以"文档已确认"代替用户审核；用户未明确表态时停在闸门，不擅自开工。选择与结论记入技术方案第 7 节，便于跨会话追溯。
 
 ### 阶段四 · 产品实现
 
-**动作**：**前置**：已完成阶段三→四的文档审核询问（选择审核时，须已收到用户明确的继续指令）→ 确认 AI 自测能力 → **按两级判定场景并建立交接记录**（三种场景共用同一套模板与九节结构，仅取证来源不同）：① **是否新项目**——是则 `handoff_record.py init --mode new-project`（基于双文档建框架）；② **否则为已有项目**，再看当前会话状态——**非新会话**（保留了上文）用 `update --mode continue --context <摘要文件>`（上下文 + 目录），**新会话**（从零开始）用 `update --mode new-session`（仅目录 + Git 历史）→ 让实现 Agent 先读 `docs/handoff-record.md` 与 `AGENTS.md`，再读双文档开工（C-6 / C-9）→ **每次 commit 前更新记录，或执行 `check --stamp` 校验**（pre-commit 钩子强制）→ 自测通过后人工冒烟 → 报错按现场原样反馈（C-7，模板 `assets/issue-report-template.md`）并复验。
+**动作**：**前置**：已完成阶段三→四的文档审核询问（选择审核时，须已收到用户明确的继续指令）→ 确认 AI 自测能力 → **按两级判定场景并建立交接记录**（三种场景共用同一套模板与九节结构，仅取证来源不同）：① **是否新项目**——是则 `handoff_record.py init --mode new-project`（基于双文档建框架）；② **否则为已有项目**，再看当前会话状态——**非新会话**（保留了上文）用 `update --mode continue --context <摘要文件>`（上下文 + 目录），**新会话**（从零开始）用 `update --mode new-session`（仅目录 + Git 历史）→ 让实现 Agent 先读 `docs/handoff-record.md` 与 `AGENTS.md`，再读双文档（涉及数据库时含 `docs/database-design.md`）开工（C-6 / C-9）→ **每次 commit 前更新记录，或执行 `check --stamp` 校验**（pre-commit 钩子强制）→ 自测通过后人工冒烟 → 报错按现场原样反馈（C-7，模板 `assets/issue-report-template.md`）并复验。
 **DoD**：AI 自测通过且提交证据（报告测试命令/结果/commit，模板 `assets/self-test-report-template.md`）+ 人工冒烟通过 + 每个可验证功能/修复一个 commit + **交接记录七节齐全且与代码提交同步**（`handoff_record.py check` 与 `check_project.py` H1 通过）。详见 methodology 阶段四、`references/handoff-record.md`。
 
 ### 阶段五 · 人工验证（含可选发布子流程）

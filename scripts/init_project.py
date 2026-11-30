@@ -181,7 +181,16 @@ TECH_FALLBACK = """# 技术方案文档 · {{PROJECT_NAME}}
 - 
 - 
 
-## 5. 运行与测试方式
+## 5. 数据库表设计（如涉及）
+
+> 涉及数据库时，阶段三必须单独产出 `docs/database-design.md`（模板：`assets/database-design-template.md`），并在此处提供可点击链接。
+> 不涉及数据库时，「是否涉及数据库」填「否」，其余可留空。
+
+- 是否涉及数据库：是 / 否
+- 数据库类型：（如 PostgreSQL / MySQL / SQLite）
+- 表设计文档：涉及时填写 [docs/database-design.md](database-design.md)；不涉及填「不涉及」
+
+## 6. 运行与测试方式
 
 - 运行命令：
 - 测试命令：
@@ -189,7 +198,7 @@ TECH_FALLBACK = """# 技术方案文档 · {{PROJECT_NAME}}
 
 > 填写后请同步更新 `AGENTS.md` 的"项目信息"一节。
 
-## 6. 文档审核（阶段三→四）
+## 7. 文档审核（阶段三→四）
 
 > 阶段四开工前必须询问一次是否审核文档；本节只记录结果，不代替询问。
 > 选择「需要审核」时，须等用户逐项确认并明确发出继续指令后，才能进入阶段四。
@@ -226,6 +235,7 @@ ACCEPTANCE_FALLBACK = """# 人工验收清单 · {{PROJECT_NAME}}
 - [ ] 所有改动均有对应 Git commit
 - [ ] 测试全部通过（含 Agent 提交的证据）
 - [ ] 文档已同步更新（规格变化已回写）
+- [ ] 涉及数据库时，数据库表设计文档已产出并与技术方案互链
 - [ ] 交接记录已更新至当前 commit（docs/handoff-record.md）
 
 ## 5. 验收结论
