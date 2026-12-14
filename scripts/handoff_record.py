@@ -9,7 +9,7 @@
 用法:
     python handoff_record.py init <项目目录> [选项]
     python handoff_record.py update <项目目录> [选项]
-    python handoff_record.py check <项目目录> [--staged] [--stamp] [--quiet]
+    python handoff_record.py check <项目目录> [--staged | --stamp] [--quiet]
     python handoff_record.py install-hook <项目目录> [--force]
 
 init / update 选项:
@@ -17,7 +17,7 @@ init / update 选项:
                       场景判定（默认 auto，见下）
     --context FILE    非新会话的上下文摘要（Markdown，按 ## 小节归类）
     --no-hook         不安装 pre-commit 钩子
-    --force           init 时重建记录（丢弃人工维护内容）；install-hook 时备份后替换
+    --force           init / update 只重建记录；仅 install-hook --force 备份并替换自定义钩子
     --dry-run         只输出将执行的动作，不写文件、不装钩子
 
 场景判定（两级，对应 methodology 阶段四）:
@@ -31,10 +31,11 @@ init / update 选项:
     无论新项目还是已有项目，三种场景都输出同一套模板（assets/handoff-record-template.md）
     与同样的九节结构（七节必填 + 更新记录 + 交接提示）；差异只在内容取证来源与 mode 标记。
 
-commit 门禁（二选一，缺一不可）:
+commit 门禁（暂存区的记录必须完整，并满足以下任一条件）:
     1) 更新记录：本次提交包含 docs/handoff-record.md 的改动；
     2) 执行校验：check <项目> --stamp，写入本次 HEAD 的校验签。
     install-hook 会安装 pre-commit 钩子自动执行 check --staged。
+    凭校验签放行时在当前工作树的 Git 目录记录父提交与暂存树，供 H1 核对。
 
 退出码: 0 成功 / 通过；1 失败 / 校验不通过（含提交门禁拦截）。
 """
@@ -89,7 +90,6 @@ REQUIRED_SECTIONS = (
 )
 
 BAD_TOKENS = ("{{", "}}", "待填写", "待补充", "TODO", "TBD", "<!-- AUTO:")
-EMPTY_HINTS = ("（尚无", "（尚未", "（暂无", "阶段四尚未开始")
 
 EMPTY_COMPLETED = "- （尚无已完成内容）"
 EMPTY_DECISIONS = "- （尚无关键决策：技术选型确认后在此记录）"
@@ -115,7 +115,7 @@ updated_at: {{UPDATED_AT}}
 
 > 用途：跨会话交接的唯一进度接口——新会话先读本文件，再读关联设计文档，不要依赖聊天记忆。
 > 生成：`python scripts/handoff_record.py update <项目目录>`（阶段四流程与独立调用共用同一套生成逻辑）。
-> 门禁：每次 commit 前更新本记录，或执行 `python scripts/handoff_record.py check <项目目录> --stamp`；pre-commit 钩子会强制校验。
+> 阶段四首次交接须暂存本记录。此后每次提交前更新并暂存记录，或在交接信息不变时执行 `python scripts/handoff_record.py check <项目目录> --stamp`。未接入 pre-commit 时手动执行 `check --staged`。生成记录不授予开发权限。
 > 必填七节：已完成内容 / 变更范围 / 关键决策 / 未完成事项 / 风险或阻塞 / 下一步计划 / 关联设计文档。
 
 ## 1. 已完成内容
@@ -212,18 +212,34 @@ def repo_info(target):
     return info
 
 
+def require_git(target, *args):
+    """门禁取证时 Git 命令失败不能等同于空结果或首次提交。"""
+    try:
+        result = run_git(list(args), target)
+    except OSError as exc:
+        raise RuntimeError(f"无法执行 Git：{exc}") from exc
+    if result.returncode:
+        raise RuntimeError(f"git {args[0]} 失败：{result.stderr.strip()}")
+    return result.stdout
+
+
+def resolved_git_path(target, *args):
+    raw = require_git(target, "rev-parse", *args).rstrip("\r\n")
+    if not raw:
+        raise RuntimeError("Git 未返回有效路径")
+    return (Path(target) / raw).resolve()
+
+
 def git_dir(target):
-    raw = git_out(["rev-parse", "--git-dir"], target)
-    p = Path(raw) if raw else Path(".git")
-    return p if p.is_absolute() else Path(target) / p
+    return resolved_git_path(target, "--git-dir")
 
 
 def hooks_dir(target):
-    raw = git_out(["rev-parse", "--git-path", "hooks"], target)
-    if raw:
-        p = Path(raw)
-        return p if p.is_absolute() else Path(target) / p
-    return git_dir(target) / "hooks"
+    hooks = resolved_git_path(target, "--git-path", "hooks")
+    common = resolved_git_path(target, "--git-common-dir")
+    if hooks != common / "hooks" and Path(target).resolve() not in hooks.parents:
+        raise RuntimeError(f"钩子目录 {hooks} 位于仓库和工作树之外，请手动接入提交门禁")
+    return hooks
 
 
 def commit_entries(target, since=None, limit=10):
@@ -247,9 +263,9 @@ def commit_entries(target, since=None, limit=10):
 def tracked_files(target):
     """受控文件清单；非 Git 项目回退为目录扫描。"""
     target = Path(target)
-    r = run_git(["ls-files"], target)
+    r = run_git(["ls-files", "-z"], target)
     if r.returncode == 0 and (r.stdout or "").strip():
-        return [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+        return [name for name in r.stdout.split("\0") if name]
     files = []
     for path in target.rglob("*"):
         rel = path.relative_to(target)
@@ -272,6 +288,7 @@ def is_test_path(rel):
 # ── Markdown 解析 ──────────────────────────────────────────
 
 def parse_frontmatter(text):
+    text = (text or "").lstrip("\ufeff")
     m = re.match(r"^---\r?\n(.*?)\r?\n---\s*\r?\n", text or "", re.S)
     if not m:
         return {}
@@ -409,7 +426,7 @@ def parse_context(text):
 
 def project_name(target):
     agents = read_text(Path(target) / "AGENTS.md")
-    m = re.search(r"^\s*[-*]?\s*项目名称[:：]\s*(.+)$", agents, re.M)
+    m = re.search(r"^[ \t]*[-*]?[ \t]*项目名称[:：][ \t]*(.+)$", agents, re.M)
     if m:
         name = m.group(1).strip()
         if name and "{{" not in name:
@@ -432,10 +449,17 @@ def dedupe_lines(lines):
     return out
 
 
+def is_empty_marker(line):
+    # 只清理脚本自己的空态，不能丢掉“已实现（尚未验收）”等人工备注。
+    return (line in {EMPTY_COMPLETED, EMPTY_DECISIONS, EMPTY_RISKS, EMPTY_NOTES,
+                     "- （仓库暂无提交记录，进度依据目录内容估计）"}
+            or bool(re.fullmatch(r"- （阶段四尚未开始：交接框架已建立，基线 .+）", line)))
+
+
 def drop_empty_markers(lines):
     if len(lines) <= 1:
         return lines
-    return [ln for ln in lines if not any(hint in ln for hint in EMPTY_HINTS)]
+    return [ln for ln in lines if not is_empty_marker(ln)]
 
 
 def top_level_summary(files):
@@ -484,15 +508,13 @@ def decision_items(tech_text):
 
 
 def build_completed(target, info, mode, context, previous):
-    lines = []
+    # 场景只控制新增证据的来源。即使还是首个 commit，也不能清空已有进度。
+    lines = section_lines(previous, "completed") + context.get("completed", [])
     if mode == "new-project":
-        lines.append(f"- （阶段四尚未开始：交接框架已建立，基线 {info['branch']} @ {info['head']}）")
+        if not lines:
+            lines.append(f"- （阶段四尚未开始：交接框架已建立，基线 {info['branch']} @ {info['head']}）")
     else:
-        lines.extend(section_lines(previous, "completed"))
-        lines.extend(context.get("completed", []))
         since = parse_frontmatter(read_text(Path(target) / RECORD_REL)).get("head") or None
-        if not since:
-            since = None
         entries = commit_entries(target, since=since, limit=10)
         for e in entries:
             lines.append(f"- [x] {e['hash']} {e['subject']}（{e['date']}）")
@@ -503,7 +525,19 @@ def build_completed(target, info, mode, context, previous):
     return lines or [EMPTY_COMPLETED]
 
 
-def build_scope(target, info, product_meta, tech_meta, context, have_product, have_tech):
+def table_additions(previous, key, generated_keys):
+    """重算内置表格行，保留手写的其他行及表外说明。"""
+    extra = []
+    for line in section_lines(previous, key):
+        if line.startswith("|"):
+            cell = line.strip("|").split("|", 1)[0].strip()
+            if cell in generated_keys or re.fullmatch(r"[: -]+", cell):
+                continue
+        extra.append(line)
+    return extra
+
+
+def build_scope(target, info, product_meta, tech_meta, context, previous, have_product, have_tech):
     files = tracked_files(target)
     dirty = working_tree_changes(target)
     tops = top_level_summary(files)
@@ -520,14 +554,15 @@ def build_scope(target, info, product_meta, tech_meta, context, have_product, ha
         f"| 测试 | {test_text} | 与功能同步维护，交付前须全部通过 |",
         f"| 设计输入 | docs/product-design.md、docs/tech-design.md | 产品设计：{prod_status}；技术方案：{tech_status} |",
     ]
-    extra = context.get("scope", [])
+    extra = table_additions(previous, "scope", {"范围", "版本基线", "模块分布", "测试", "设计输入"})
+    extra = dedupe_lines(extra + context.get("scope", []))
     if extra:
         lines.append("")
         lines.extend(extra)
     return lines
 
 
-def build_design(target, product_text, tech_text):
+def build_design(target, product_text, tech_text, previous):
     rows = ["| 文档 | 状态 | 本次引用内容 |", "|---|---|---|"]
 
     p_meta = doc_meta(product_text)
@@ -555,18 +590,47 @@ def build_design(target, product_text, tech_text):
         rows.append("| docs/tech-design.md | 缺失 | 需在阶段三补齐（模板：assets/tech-design-template.md） |")
 
     if (Path(target) / "docs" / "database-design.md").is_file():
-        rows.append("| docs/database-design.md | 已产出 | 数据库表结构（与技术方案第 5 节互链） |")
+        rows.append("| docs/database-design.md | 已存在 | 数据库表结构及与技术方案的互链见 D2 检查 |")
+    rows.extend(table_additions(previous, "design", {
+        "文档", "docs/product-design.md", "docs/tech-design.md", "docs/database-design.md",
+    }))
     return rows
 
 
-def build_pending(product_text, context, previous):
-    features, _ = feature_items(product_text)
-    lines = section_lines(previous, "pending") + context.get("pending", []) + features
+CHECK_ITEM = re.compile(r"^(?:[-*+]|\d+\.)\s+\[([ xX])\]\s+(.+)$")
+ALL_CHECKED = "已列事项均已勾选，核对自测证据与待验收范围"
+
+
+def task_name(text, feature_names):
+    """识别已生成的清单行，避免说明、优先级变化让已完成项重新排队。"""
+    for name in feature_names:
+        if text == name or text.startswith((name + "：", name + "（优先级：")):
+            return name
+    return text
+
+
+def build_pending(features, feature_names, context, previous):
+    lines = section_lines(previous, "pending") + context.get("pending", [])
+    # 同一事项在摘要中标记完成时，保留原行的手写说明，只更新勾选状态。
+    merged = []
+    positions = {}
+    for line in lines + features:
+        match = CHECK_ITEM.match(line)
+        if match:
+            name = task_name(match.group(2), feature_names)
+            if name in positions:
+                if match.group(1).lower() == "x":
+                    pos = positions[name]
+                    merged[pos] = merged[pos].replace("[ ]", "[x]", 1)
+                continue
+            positions[name] = len(merged)
+        merged.append(line)
+    lines = merged
     if features:
         # 已有真实功能清单时，去掉此前生成的兜底占位与重复说明行
         lines = [ln for ln in lines if "按 docs/product-design.md 的功能清单逐项实现" not in ln]
         lines = [ln for ln in lines if not ln.startswith(PENDING_NOTE)]
-    lines = dedupe_lines(lines)
+    lines = list(dict.fromkeys(lines))
     lines = drop_empty_markers(lines)
     if not lines:
         return ["- [ ] 按 docs/product-design.md 的功能清单逐项实现"]
@@ -577,7 +641,7 @@ def build_pending(product_text, context, previous):
 
 def build_decisions(tech_text, context, previous):
     human = [ln for ln in section_lines(previous, "decisions") + context.get("decisions", [])
-             if not any(hint in ln for hint in EMPTY_HINTS)]
+             if not is_empty_marker(ln)]
     return dedupe_lines(human) or decision_items(tech_text) or [EMPTY_DECISIONS]
 
 
@@ -592,6 +656,7 @@ def build_risks(tech_text, context, previous):
 
 
 AUTO_NEXT_HINTS = ("完成「按 docs/", "按 docs/tech-design.md 搭建项目骨架",
+                   "按 MVP 清单实现第一个「必须」功能", ALL_CHECKED,
                    "按关联设计文档实现剩余功能", "每个可验证功能一个 commit")
 
 
@@ -608,16 +673,20 @@ def renumber_steps(lines):
     return out
 
 
-def is_auto_next(line):
+def is_auto_next(line, task_names):
     s = line.strip()
     if any(hint in s for hint in AUTO_NEXT_HINTS):
         return True
-    return bool(re.match(r"^\d+\.\s*完成「.+」$", s))
+    generated = re.fullmatch(r"\d+\.\s*完成「(.+)」", s)
+    return bool(generated and generated.group(1) in task_names)
 
 
-def build_next(context, previous, feature_names, mode):
+def build_next(context, previous, pending, feature_names, mode):
+    tasks = [(match.group(1).lower() == "x", task_name(match.group(2), feature_names))
+             for line in pending if (match := CHECK_ITEM.match(line))]
+    task_names = {name for _, name in tasks}
     # 丢弃上一版自动生成的计划行，保留人工补充的计划
-    prev_next = [ln for ln in section_lines(previous, "next") if not is_auto_next(ln)]
+    prev_next = [ln for ln in section_lines(previous, "next") if not is_auto_next(ln, task_names)]
     human = dedupe_lines(prev_next + context.get("next", []))
     human = drop_empty_markers(human)
     if human:
@@ -625,12 +694,11 @@ def build_next(context, previous, feature_names, mode):
         if not any(("commit" in s.lower()) or ("提交" in s) for s in steps):
             steps.append(f"{len(steps) + 1}. 每个可验证功能一个 commit；提交前更新本记录（或 check --stamp 校验）")
         return steps
-    names = []
-    for name in feature_names:
-        clean = (name or "").strip()
-        if clean and "功能清单" not in clean and clean not in names:
-            names.append(clean)
-    names = names[:3]
+    # 用合并后的实际复选框状态，不能直接截取设计文档的前三项。
+    names = [name for done, name in tasks
+             if not done and name != "按 docs/product-design.md 的功能清单逐项实现"][:3]
+    if tasks and all(done for done, _ in tasks):
+        return [f"1. {ALL_CHECKED}"]
     if mode == "new-project" and not names:
         return [
             "1. 按 docs/tech-design.md 搭建项目骨架，跑通运行与测试命令",
@@ -649,7 +717,7 @@ def build_next(context, previous, feature_names, mode):
 
 def mode_note(mode, context_path):
     if mode == "new-project":
-        return "- 阶段四开始：框架已基于设计文档建立；实现过程中每完成一个可验证功能，更新第 1 / 4 / 6 节并提交。"
+        return "- 框架已基于设计文档建立。获准开发后，每完成一个可验证功能，更新第 1 / 4 / 6 节并提交。"
     if mode == "existing-continue":
         source = context_path or "（上下文摘要）"
         return f"- 本次为已有项目的非新会话：已合并上下文摘要（{source}）与项目目录事实；两者冲突时以代码与设计文档为准。"
@@ -691,8 +759,10 @@ def render_record(data, blocks):
 def build_notes(context, previous, mode, context_path):
     # 模式提示按本次场景重写，避免新旧场景说明叠加
     prev_notes = [ln for ln in section_lines(previous, "notes")
-                  if not ln.startswith("- 本次为")
-                  and "框架已基于设计文档建立" not in ln]
+                  if not ln.startswith(("- 本次为已有项目的非新会话：已合并上下文摘要",
+                                        "- 本次为已有项目的新会话：仅依据项目目录与 Git 历史",
+                                        "- 框架已基于设计文档建立。",
+                                        "- 阶段四开始：框架已基于设计文档建立"))]
     lines = dedupe_lines(prev_notes + context.get("notes", []) + [mode_note(mode, context_path)])
     return lines or [EMPTY_NOTES]
 
@@ -704,17 +774,18 @@ def build_record(target, mode, context, previous_text, context_path, reason):
     tech_text = read_text(target / "docs" / "tech-design.md")
     previous = split_sections(previous_text) if previous_text else {}
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
-    pending = build_pending(product_text, context, previous)
-    _, feature_names = feature_items(product_text)
+    features, feature_names = feature_items(product_text)
+    feature_names.sort(key=len, reverse=True)
+    pending = build_pending(features, feature_names, context, previous)
     blocks = {
         "COMPLETED": "\n".join(build_completed(target, info, mode, context, previous)),
         "SCOPE": "\n".join(build_scope(target, info, doc_meta(product_text), doc_meta(tech_text),
-                                      context, bool(product_text), bool(tech_text))),
+                                      context, previous, bool(product_text), bool(tech_text))),
         "DECISIONS": "\n".join(build_decisions(tech_text, context, previous)),
         "PENDING": "\n".join(pending),
         "RISKS": "\n".join(build_risks(tech_text, context, previous)),
-        "NEXT": "\n".join(build_next(context, previous, feature_names, mode)),
-        "DESIGN": "\n".join(build_design(target, product_text, tech_text)),
+        "NEXT": "\n".join(build_next(context, previous, pending, feature_names, mode)),
+        "DESIGN": "\n".join(build_design(target, product_text, tech_text, previous)),
         "HISTORY": "\n".join(build_history(previous, info, mode, reason, now)),
         "NOTES": "\n".join(build_notes(context, previous, mode, context_path)),
     }
@@ -770,10 +841,10 @@ def read_token(target):
     return data
 
 
-def write_token(target, info, staged_count):
+def write_token(target, head, staged_count):
     content = (
-        f"head={info['head_full']}\n"
-        f"head_short={info['head']}\n"
+        f"head={head}\n"
+        f"head_short={head[:7]}\n"
         f"at={datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
         f"staged={staged_count}\n"
     )
@@ -781,35 +852,78 @@ def write_token(target, info, staged_count):
 
 
 def staged_files(target):
-    raw = git_out(["diff", "--cached", "--name-only"], target)
-    return [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    raw = require_git(target, "diff", "--cached", "--no-renames", "--name-only", "-z", "--")
+    return [name for name in raw.split("\0") if name]
+
+
+def staged_record(target):
+    """只取当前索引 stage 0 的普通文件，拒绝删除、改名移出、冲突、链接等情况。"""
+    rel = RECORD_REL.as_posix()
+    entry = require_git(target, "ls-files", "--stage", "-z", "--", rel)
+    match = re.fullmatch(r"100(?:644|755) ([0-9a-f]+) 0\t" + re.escape(rel) + r"\0", entry)
+    if not match:
+        raise RuntimeError(f"暂存区缺少有效的 {rel}，请检查删除、改名或冲突并重新 git add")
+    result = subprocess.run(["git", "cat-file", "blob", match[1]], cwd=str(target), capture_output=True)
+    if result.returncode:
+        raise RuntimeError(f"无法读取暂存区的 {rel}")
+    try:
+        return result.stdout.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise RuntimeError(f"暂存区的 {rel} 不是有效的 UTF-8 文档") from exc
+
+
+def remember_verified_tree(target, parent):
+    """只在提交门禁确实核对过暂存区后留证，单独盖章不能追认以前的提交。"""
+    tree = require_git(target, "write-tree").strip()
+    path = git_dir(target) / "handoff-verified-trees"
+    with path.open("a", encoding="utf-8", newline="\n") as out:
+        out.write(f"{parent} {tree}\n")
+
+
+def unverified_commit_count(target, record_commit):
+    """统计交接记录提交后缺少本地证据的提交。证据同时绑定第一父提交与实际提交树。"""
+    history = require_git(target, "log", "--no-show-signature", "--format=%T %P",
+                          f"{record_commit}..HEAD", "--")
+    if not history:
+        return 0
+    path = git_dir(target) / "handoff-verified-trees"
+    try:
+        proofs = set(path.read_text(encoding="utf-8").splitlines())
+    except FileNotFoundError:
+        proofs = set()
+    except (OSError, UnicodeError) as exc:
+        raise RuntimeError(f"无法读取本地提交校验证据：{exc}") from exc
+    missing = 0
+    for line in history.splitlines():
+        fields = line.split()
+        if len(fields) < 2 or f"{fields[1]} {fields[0]}" not in proofs:
+            missing += 1
+    return missing
 
 
 def sh_quote(value):
     return "'" + str(value).replace("'", "'\\''") + "'"
 
 
-def install_hook(target, force=False):
-    target = Path(target).resolve()
-    hooks = hooks_dir(target)
-    hook = hooks / "pre-commit"
-    try:
-        hooks.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        return False, f"无法创建钩子目录: {exc}"
+def hook_content():
+    return (
+        "#!/bin/sh\n"
+        f"# {HOOK_MARKER}\n"
+        'root=$(git rev-parse --show-toplevel) || exit 1\n'
+        f'for py in "$HANDOFF_PYTHON" {sh_quote(Path(sys.executable).as_posix())} python3 python; do\n'
+        '  [ -n "$py" ] || continue\n'
+        '  if "$py" -c "import sys; sys.exit(sys.version_info < (3, 9))" >/dev/null 2>&1; then\n'
+        f'    exec "$py" {sh_quote(Path(__file__).resolve().as_posix())} check "$root" --staged --quiet\n'
+        '  fi\n'
+        'done\n'
+        'echo "提交门禁：未找到 Python 3.9+，请设置 HANDOFF_PYTHON 指向解释器" >&2\n'
+        'exit 1\n'
+    )
 
-    if hook.exists():
-        old = read_text(hook)
-        if HOOK_MARKER not in old:
-            if not force:
-                return False, "已存在自定义 pre-commit 钩子，未覆盖（确认后加 --force 备份并替换）"
-            backup = hook.with_name("pre-commit.bak." + datetime.now().strftime("%Y%m%d%H%M%S"))
-            try:
-                shutil.copy2(hook, backup)
-            except OSError as exc:
-                return False, f"备份已有钩子失败: {exc}"
 
-    content = (
+def legacy_hook_content(target):
+    """仅对原样保留的 1.6.0 默认脚本自动升级，带标记但已手工合并的钩子仍须保护。"""
+    return (
         "#!/bin/sh\n"
         f"# {HOOK_MARKER}\n"
         "# 提交前强制：更新交接记录，或执行 check --stamp 校验。\n"
@@ -818,6 +932,38 @@ def install_hook(target, force=False):
         f"exec \"$PYTHON\" {sh_quote(SCRIPT_DIR / 'handoff_record.py')} "
         f"check {sh_quote(target)} --staged --quiet\n"
     )
+
+
+def install_hook(target, force=False):
+    target = Path(target).resolve()
+    if not (target / ".git").exists():
+        return False, "目标不是 Git 工作树根目录，未安装钩子"
+    try:
+        hooks = hooks_dir(target)
+        hooks.mkdir(parents=True, exist_ok=True)
+    except (OSError, RuntimeError) as exc:
+        return False, f"无法设置钩子目录: {exc}"
+
+    content = hook_content()
+    hook = hooks / "pre-commit"
+    if hook.is_symlink():
+        return False, "已有 pre-commit 为符号链接，未覆盖，请手动接入提交门禁"
+    if hook.exists():
+        try:
+            old = hook.read_bytes()
+        except OSError as exc:
+            return False, f"无法读取已有钩子，未覆盖: {exc}"
+        if old == content.encode("utf-8") and os.access(hook, os.X_OK):
+            return True, f"pre-commit 钩子已就绪：{hook}"
+        if old not in (content.encode("utf-8"), legacy_hook_content(target).encode("utf-8")):
+            if not force:
+                return False, "已有自定义 pre-commit 钩子，未覆盖。请手动合并，或确认后执行 install-hook --force 备份并替换"
+            backup = hook.with_name("pre-commit.bak." + datetime.now().strftime("%Y%m%d%H%M%S%f"))
+            try:
+                shutil.copy2(hook, backup)
+            except OSError as exc:
+                return False, f"备份已有钩子失败: {exc}"
+
     try:
         write_text_lf(hook, content)
         os.chmod(hook, 0o755)
@@ -829,7 +975,12 @@ def install_hook(target, force=False):
 # ── 场景判定 ───────────────────────────────────────────────
 
 def has_implementation(target):
-    for rel in tracked_files(target):
+    # 首次功能提交前的源码通常尚未 git add。忽略构建产物及 Git 忽略的文件。
+    paths = run_git(["ls-files", "--cached", "--others", "--exclude-standard", "-z"], target)
+    files = paths.stdout.split("\0") if paths.returncode == 0 else tracked_files(target)
+    for rel in files:
+        if not rel or any(part in SKIP_DIRS for part in Path(rel).parts):
+            continue
         if rel in ("AGENTS.md", ".gitignore", "README.md"):
             continue
         if rel.startswith("docs/"):
@@ -864,7 +1015,20 @@ def cmd_write(args, refresh):
         return 1
 
     record = target / RECORD_REL
-    old_text = read_text(record) if record.is_file() else ""
+    if record.is_symlink() or record.parent.resolve() != record.parent:
+        print("[x] 交接记录或所在目录为链接，未改写目标。")
+        return 1
+    try:
+        old_text = record.read_text(encoding="utf-8-sig") if record.is_file() else ""
+    except (OSError, UnicodeError) as exc:
+        print(f"[x] 读取原记录失败，已保留原文件：{exc}")
+        return 1
+    if old_text.strip() and not args.force:
+        # 不把不认识的人工小节或同名小节静默丢弃。
+        keys = [section_key(title) for title, _ in doc_sections(old_text)]
+        if not keys or None in keys or len(keys) != len(set(keys)):
+            print("[x] 原记录有无法合并的内容或重复小节，已保留原文件。请将补充内容移入第 9 节后重试。")
+            return 1
 
     context = {}
     context_text = ""
@@ -939,7 +1103,7 @@ def cmd_write(args, refresh):
         print(f"  · 基线: {info['branch']} @ {info['head']}")
         print(f"  · 条目: 已完成 {count_items(blocks['COMPLETED'])} · "
               f"未完成 {count_items(blocks['PENDING'])} · 风险 {count_items(blocks['RISKS'])}")
-        print("  · 钩子: 将安装 pre-commit（除非 --no-hook）")
+        print("  · 钩子: 跳过安装" if args.no_hook else "  · 钩子: 尝试安装 pre-commit，保留自定义钩子")
         print()
         print(text)
         return 0
@@ -951,7 +1115,9 @@ def cmd_write(args, refresh):
         if not info["is_repo"]:
             hook_msg = "非 Git 仓库，跳过钩子安装（先 git init）"
         else:
-            ok, hook_msg = install_hook(target, force=args.force)
+            ok, hook_msg = install_hook(target)
+            if not ok:
+                hook_msg = "[!] 未安装提交门禁。 " + hook_msg
 
     print("=" * 60)
     print(("交接记录已刷新" if old_text and not args.force else "交接记录已生成") + f" · {project_name(target)}")
@@ -964,10 +1130,46 @@ def cmd_write(args, refresh):
     print(f"  · 钩子: {hook_msg}")
     print()
     print("下一步:")
-    print("  1. 让实现 Agent 先读本记录与 docs 双文档，再继续开发")
-    print("  2. 每完成一个可验证功能：更新本记录 → 提交（钩子会校验）")
-    print(f"  3. 仅需校验时：python scripts/handoff_record.py check {target} --stamp")
+    print("  1. 核实阶段授权、未决事项与适用设计文档。生成记录本身不代表允许开发")
+    print(f"  2. 每完成一个可验证功能：更新本记录 → git add {RECORD_REL.as_posix()} → 提交")
+    print(f"  3. 记录已纳入版本管理且无需更新时：python scripts/handoff_record.py check {target} --stamp")
     return 0
+
+
+def check_gate(target, stamp, quiet):
+    """提交只认索引。盖章还要验证工作区，但不能用工作区代替缺失或损坏的索引记录。"""
+    if not (target / ".git").exists():
+        raise RuntimeError("目标不是 Git 工作树根目录")
+    problems = validate_text(staged_record(target))
+    if problems:
+        raise RuntimeError("暂存区交接记录结构校验未通过：" + "；".join(problems))
+    staged = staged_files(target)
+    if not stamp and RECORD_REL.as_posix() in staged:
+        if not quiet:
+            print("[✓] 提交门禁：交接记录已随本次提交更新")
+        return 0
+
+    head = require_git(target, "rev-parse", "--verify", "HEAD^{commit}").strip()
+    if stamp:
+        problems = validate_text((target / RECORD_REL).read_text(encoding="utf-8"))
+        if problems:
+            raise RuntimeError("工作区交接记录结构校验未通过：" + "；".join(problems))
+        write_token(target, head, len(staged))
+        if not quiet:
+            print(f"[✓] 已写入校验签：HEAD {head[:7]}（本次提交有效，下次提交需重新校验）")
+        return 0
+
+    if read_token(target).get("head") == head:
+        remember_verified_tree(target, head)
+        if not quiet:
+            print(f"[✓] 提交门禁：已执行校验（HEAD {head[:7]}）")
+        return 0
+
+    print("[✗] 提交门禁：交接记录未更新，也未执行本次校验")
+    print(f"     本次暂存文件：{len(staged)} 个" + (f"（如 {staged[0]}）" if staged else ""))
+    print(f"     更新记录并暂存：python scripts/handoff_record.py update {target}，再 git add {RECORD_REL.as_posix()}")
+    print(f"     仅需校验时：python scripts/handoff_record.py check {target} --stamp")
+    return 1
 
 
 def cmd_check(args):
@@ -975,75 +1177,43 @@ def cmd_check(args):
     if not target.is_dir():
         print(f"[x] 目录不存在: {target}")
         return 1
-    record = target / RECORD_REL
-    failed = False
+    if args.staged or args.stamp:
+        try:
+            return check_gate(target, args.stamp, args.quiet)
+        except (OSError, RuntimeError, UnicodeError) as exc:
+            print(f"[✗] 提交门禁：{exc}")
+            return 1
 
+    record = target / RECORD_REL
     if not record.is_file():
         print(f"[✗] 未找到交接记录：{RECORD_REL.as_posix()}")
         print(f"     先运行：python scripts/handoff_record.py init {target}")
         return 1
-
-    text = read_text(record)
-    problems = validate_text(text)
+    try:
+        problems = validate_text(record.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError) as exc:
+        print(f"[✗] 无法读取交接记录：{exc}")
+        return 1
     if problems:
-        failed = True
         print("[✗] 交接记录结构校验未通过：")
         for problem in problems:
             print("      - " + problem)
         print("     修复：python scripts/handoff_record.py update " + str(target))
-    elif not args.quiet:
-        print("[✓] 交接记录结构完整（7 个必填小节齐全）")
-
-    info = repo_info(target)
-    if args.stamp:
-        if failed:
-            return 1
-        if not info["is_repo"]:
-            print("[x] 非 Git 仓库，无法写入校验签")
-            return 1
-        write_token(target, info, len(staged_files(target)))
-        print(f"[✓] 已写入校验签：HEAD {info['head']}（本次提交有效，下次提交需重新校验）")
-        return 0
-
-    if args.staged:
-        if failed:
-            return 1
-        if not info["is_repo"]:
-            print("[x] 非 Git 仓库，无法执行提交门禁")
-            return 1
-        if info["commits"] == 0:
-            if not args.quiet:
-                print("[ℹ] 首次提交：无 HEAD 基线，跳过门禁（结构校验已通过）")
-            return 0
-        staged = staged_files(target)
-        record_staged = RECORD_REL.as_posix() in staged
-        token = read_token(target)
-        token_ok = token.get("head") == info["head_full"]
-        if record_staged:
-            if not args.quiet:
-                print("[✓] 提交门禁：交接记录已随本次提交更新")
-            return 0
-        if token_ok:
-            if not args.quiet:
-                print(f"[✓] 提交门禁：已执行校验（HEAD {info['head']}）")
-            return 0
-        print("[✗] 提交门禁：交接记录未更新，也未执行本次校验")
-        print(f"     本次暂存文件：{len(staged)} 个" + (f"（如 {staged[0]}）" if staged else ""))
-        print("     二选一后再提交：")
-        print(f"       1) 更新记录：python scripts/handoff_record.py update {target}")
-        print(f"       2) 仅校验：  python scripts/handoff_record.py check {target} --stamp")
-        print("     说明：pre-commit 钩子由 stable-delivery-workflow 安装；不建议用 --no-verify 绕过。")
         return 1
-
     if not args.quiet:
-        rec_commit = git_out(["log", "-1", "--format=%h", "--", RECORD_REL.as_posix()], target)
-        if rec_commit and info["head"] != rec_commit:
-            behind = git_out(["rev-list", "--count", f"{rec_commit}..HEAD"], target)
-            if behind and behind != "0":
-                print(f"[ℹ] 记录最后更新于 {rec_commit}，其后已有 {behind} 个提交——提交前需刷新或校验。")
-        if not rec_commit:
-            print("[ℹ] 记录尚未纳入版本管理：与代码一起提交，钩子才会认可「已更新」。")
-    return 1 if failed else 0
+        print("[✓] 交接记录结构完整（7 个必填小节齐全）")
+        rec_commit = git_out(["log", "-1", "--format=%H", "--", RECORD_REL.as_posix()], target)
+        if rec_commit:
+            try:
+                count = unverified_commit_count(target, rec_commit)
+            except RuntimeError as exc:
+                print(f"[!] 无法核对交接记录同步状态：{exc}")
+            else:
+                if count:
+                    print(f"[ℹ] 记录最后更新于 {rec_commit[:7]}，其后有 {count} 个提交缺少校验证据，请刷新并提交记录。")
+        else:
+            print("[ℹ] 记录尚未纳入版本管理，请先 git add docs/handoff-record.md 并与代码一起提交。")
+    return 0
 
 
 def cmd_install_hook(args):
@@ -1074,7 +1244,7 @@ def build_parser():
         p.add_argument("--context", default=None,
                        help="上下文摘要文件（已有项目的非新会话必填；新会话禁止）")
         p.add_argument("--no-hook", action="store_true", help="不安装 pre-commit 钩子")
-        p.add_argument("--force", action="store_true", help="init 时重建记录；install-hook 时备份后替换")
+        p.add_argument("--force", action="store_true", help="只重建记录，丢弃人工内容，不替换自定义钩子")
         p.add_argument("--dry-run", action="store_true", help="只输出将执行的动作，不写文件")
 
     add_common(sub.add_parser("init", help="创建交接记录框架（已存在则转为刷新）"))
@@ -1082,8 +1252,9 @@ def build_parser():
 
     p_check = sub.add_parser("check", help="校验结构 / 提交门禁")
     p_check.add_argument("target", nargs="?", default=".", help="项目目录（默认当前目录）")
-    p_check.add_argument("--staged", action="store_true", help="作为 pre-commit 门禁检查本次暂存改动")
-    p_check.add_argument("--stamp", action="store_true", help="写入本次 HEAD 的校验签（不修改记录）")
+    mode = p_check.add_mutually_exclusive_group()
+    mode.add_argument("--staged", action="store_true", help="作为 pre-commit 门禁检查暂存区中的交接记录")
+    mode.add_argument("--stamp", action="store_true", help="检查工作区和暂存区记录，写入本次 HEAD 的校验签")
     p_check.add_argument("--quiet", action="store_true", help="通过时不输出")
 
     p_hook = sub.add_parser("install-hook", help="安装 pre-commit 钩子")

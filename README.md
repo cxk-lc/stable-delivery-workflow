@@ -15,12 +15,12 @@
 ## 核心特性
 
 - **五阶段闭环**：环境搭建 → 产品设计 → 技术设计 → 产品实现 → 人工验证
-- **文档审核闸门**：阶段三→四之间必须询问一次是否审核双文档；选择审核时，须用户逐项确认并明确发出继续指令，AI 不得自行放行
+- **分阶段评审**。阶段二结束时提供产品评审，阶段三结束时提供技术评审（含适用的数据库设计）。分别记录评审决定和推进授权。用户已明确授权的范围不重复询问，要求暂停时停止推进。
 - **数据库表设计**：项目涉及数据库时，阶段三单独产出 `docs/database-design.md`，并在技术方案中互链；`check_project.py` D2 校验
-- **开发进度交接记录**：阶段四开工按两级场景（先分新项目 / 已有项目，已有项目再分非新会话 / 新会话）生成 `docs/handoff-record.md`；每次 commit 前必须更新或校验，pre-commit 钩子强制；也可独立调用生成交接文档
+- **开发进度交接记录**。阶段四按项目和会话状态生成 `docs/handoff-record.md`，此后提交前更新或校验。Git 钩子校验将要提交的版本，支持多工作树。也可单独生成交接文档。
 - **三重护栏（不可裁剪）**：Git 版本管理、代理自测能力、人工验证
 - **发布为可选子流程**：验收签署后询问一次是否发布；跳过不影响闭环（不记为未完成、不计入任何通过率）
-- **开箱即用的工具**：项目初始化脚本 + 7 份文档模板 + 8 个提示词模板 + 风险诊断手册
+- **开箱即用的工具**。项目初始化脚本、9 份文档模板、分阶段提示词和风险诊断手册
 - **按需伸缩**：简单需求走精简路径，复杂需求走完整流程
 - **commit 语种可配置**：首次提交前确认；未手动指定时默认采用用户当前系统语言（自动检测，检测失败回退简体中文）
 - **存量仓库安全**：初始化只提交本次创建的文件；已有暂存改动时跳过自动提交，不把 WIP / 未跟踪文件卷进首提
@@ -36,7 +36,7 @@ stable-delivery-workflow/
 │   ├── handoff_record.py            # 交接记录：init / update / check / install-hook（阶段四与独立调用共用）
 │   ├── check_project.py             # DoD 可执行校验器（护栏信号自查，含交接记录 H1）
 │   ├── lint_references.py           # 引用 / 占位符 / frontmatter lint（维护者发布前检查）
-│   ├── build_release_zip.py         # 发布包构建：固定排除 .gitignore / .git / .github / 缓存
+│   ├── build_release_zip.py         # 按发行清单打包并核对 ZIP 内容和 CRC
 │   └── tests/                       # 脚本回归测试（T / B / C / H / L）
 ├── references/
 │   ├── methodology.md               # 完整方法论：阶段详解 / 通用原则 / 风险全表
@@ -90,7 +90,7 @@ python scripts/init_project.py ./my-app --name "我的应用"
 
 脚本自动完成：创建目录 → `git init`（main 分支）→ 写入 AGENTS.md（交付硬规则）→ 创建 docs/ 三份骨架（产品设计 / 技术方案 / 验收清单）→ 写入 .gitignore → **仅提交本次创建的文件**。在已有仓库上运行时，不会覆盖已有文件、不会重复 init，也不会把已有未提交改动卷进首提；若检测到已有暂存改动，会跳过自动提交并提示手动处理。
 
-初始化后可运行 `python scripts/check_project.py <项目目录>` 自查护栏信号（G1-G3 / A1 / D1 / D2 / V1 / A2 / H1 / V2；A2、H1、V2 在对应阶段才纳入检查，D2 仅在技术方案声明涉及数据库时检查；发布状态以提示项 V3 呈现，不计入通过率）。
+重新初始化会保留 Git 中待删除、重命名和未检出的路径。读取索引或工作区状态失败时停止，先排查 Git 错误。初始化后可用 `python scripts/check_project.py <项目目录>` 自查。新项目的规格文档尚未填完，D1 未通过属预期。
 
 常用参数：
 
@@ -105,9 +105,23 @@ python scripts/init_project.py ./my-app --name "我的应用"
 
 > **commit 语种规则**：优先采用用户手动指定的语种（`--commit-lang` 或交互输入）；**仅当用户未手动指定时**，默认值生效——默认值为「用户当前系统所使用的语言」，由脚本自动检测（判断依据：Windows 取系统 UI 语言；macOS / Linux 取 `LANG`、`LC_ALL`、`LC_MESSAGES` 环境变量），检测失败回退简体中文。内置首次提交模板支持 English / 简体中文 / 繁體中文；其他语种请加 `--commit-msg`，或先用 `--no-commit` 搭环境后手动提交。
 
+## 分阶段评审与检查
+
+| 时机 | 记录位置 | 可以继续的条件 |
+|---|---|---|
+| 阶段二结束 | `docs/product-design.md` 第 8 节 | 产品评审通过或明确跳过，影响技术设计的问题已解决，用户允许进入阶段三 |
+| 技术文档生成后 | `docs/tech-design.md` 第 7 节 | AI 对照产品需求、技术方案、数据库设计和验收要点，列出检查依据、问题和处理结果。跳过人工评审仍要做 |
+| 阶段三结束 | 技术文档第 7 节，数据库设计关联此记录 | 技术评审通过或明确跳过，无阻塞且用户允许进入阶段四 |
+
+评审版本与文档顶部版本保持一致，技术方案的「已核对产品版本」填写实际对照的产品版本。涉及数据库时，在技术评审范围写明 `database-design.md` 及版本（如 `database-design.md v0.1`）。实质性变更只复审受影响内容，更新相应版本、授权与一致性依据。用户说“方案确认，先别开发”时记录评审通过，保留「允许进入阶段四」为「否」。
+
+在完整流程获准开工后、建立交接记录前，可以执行 `python scripts/check_project.py <项目目录> --before-implementation`。该选项检查 R2/R3 的状态、版本、授权依据和一致性记录，以及 D2 的数据库声明、文档链接、表清单和字段类型。允许设计文档尚未提交，不要求已有交接记录。检查器只能核对记录，真实授权、业务一致性和人工验收仍需按流程确认。
+
+常规体检会报告尚未放行的阶段，技术表格填完不会单独触发 H1。阶段四放行后或已有交接记录时检查 H1。V2 核对验收结论和「姓名 / YYYY-MM-DD」签署格式，V3 仅提示发布状态。旧项目缺少评审字段时按实际决定补录，勿追认授权。已有项目不会因初始化被覆盖。
+
 ## 开发进度交接记录（阶段四）
 
-阶段四开工第一件事是建立 `docs/handoff-record.md`；此后每次 commit 前必须更新或校验，pre-commit 钩子会强制拦截。场景判定分两级：**先判断是否新项目；已有项目再按当前会话状态分非新会话 / 新会话**（「新会话」不是与新项目并列的第三类）。
+阶段四开工时建立 `docs/handoff-record.md`。此前的初始化和首次设计提交无需交接记录。新会话先核对当前版本的授权与未决事项。下列命令中的脚本路径相对于技能目录，项目参数 `.` 指当前项目根目录，跨目录使用时请换成实际路径。
 
 | 层级 | 场景 | 判定条件 | 命令 |
 |---|---|---|---|
@@ -120,11 +134,15 @@ python scripts/init_project.py ./my-app --name "我的应用"
 提交前二选一：
 
 ```bash
-python scripts/handoff_record.py update .          # 更新记录（推荐：完成功能 / 改范围 / 新决策）
-python scripts/handoff_record.py check . --stamp   # 仅校验（纯技术性改动，不修改记录）
+# 做法一，交接内容有变化，核对记录并暂存
+python scripts/handoff_record.py update .
+git add docs/handoff-record.md
+
+# 做法二，记录已入库且内容无须变更，暂存本次改动后校验
+python scripts/handoff_record.py check . --stamp
 ```
 
-记录固定七节：已完成内容 / 变更范围 / 关键决策 / 未完成事项 / 风险或阻塞 / 下一步计划 / 关联设计文档。该功能也可脱离阶段四独立调用，仅生成交接文档。场景判定、门禁机制与反模式见 [`references/handoff-record.md`](references/handoff-record.md)。
+先确认 pre-commit 已安装。已有自定义钩子时手动接入，或每次提交前运行 `python scripts/handoff_record.py check . --staged`。首次交接必须暂存记录。校验签只用于之后的提交，H1 按当前工作树保存的父提交和提交树核对证据。新克隆没有这些本地证据时，核对进度后刷新并提交记录。详见[交接规范](references/handoff-record.md)。
 
 ## 五阶段一览
 
@@ -137,9 +155,7 @@ python scripts/handoff_record.py check . --stamp   # 仅校验（纯技术性改
 | ⑤ 人工验证 | 亲自试用，人签验收 | 验收结论（含「是否发布」的选择） |
 | ⑤·发布（可选） | 问一次要不要发布；发布只发不改码 | 版本标签 + 发布记录（仅当选择发布） |
 
-> **③→④ 之间有文档审核询问**：两份文档完成后必须问一次是否审核；用户选择审核时，须逐项确认并明确发出「开始阶段四」的指令后才进入实现，AI 不得自行放行。
-
-> **闭环判定只看 ⑤**：验收结论签字即闭环成立。⑤ 之后的发布是**可选子流程**——跳过则流程正常结束、不留发布产物；发布中途失败也不回退验收结论。触发时机、步骤（S0–S5）与可选约束（CN1–CN9）见 [`references/release-subflow.md`](references/release-subflow.md)。
+> 验收通过并签署后记录实际受测的 commit，询问一次发布选择。未得到答复时保留待定，明确跳过时结束。选择发布时标签指向验收 commit，发布记录随后另行提交。发布结果不改变验收结论。详见[发布子流程](references/release-subflow.md)。
 
 > 完整方法（阶段详解、通用原则、风险清单、执行清单）见 [`references/methodology.md`](references/methodology.md)。
 
@@ -149,8 +165,7 @@ python scripts/handoff_record.py check . --stamp   # 仅校验（纯技术性改
 
 ```bash
 python scripts/lint_references.py                 # 路径 / 占位符 / frontmatter 检查
-python -m unittest discover -s scripts/tests -v   # 39 个回归测试（T/B/C/H/L）
-python scripts/build_release_zip.py --output stable-delivery-workflow.zip
+python -m unittest discover -s scripts/tests -v   # 全部回归测试
 ```
 
 版本语义：**patch** = 勘误 / 死链 / 措辞修复；**minor** = 能力新增；**major** = 阶段模型或护栏规则变更。
@@ -159,13 +174,13 @@ python scripts/build_release_zip.py --output stable-delivery-workflow.zip
 
 | 对象 | 规则 | 示例 |
 |---|---|---|
-| Release 标题 | `<包名>-v<版本>` | `stable-delivery-workflow-v1.4.0` |
+| Release 标题 | `<包名>-v<版本>` | `stable-delivery-workflow-v2.0.0` |
 | Release 附件 | 固定 `<包名>.zip` | `stable-delivery-workflow.zip` |
-| Git tag | `v<版本>` | `v1.4.0` |
+| Git tag | `v<版本>` | `v2.0.0` |
 
 附件内顶层目录固定为 `<包名>/`（如 `stable-delivery-workflow/`），确保 Cursor 等要求“目录名与 `name` 一致”的工具可以直接使用。
 
-**附件固定不包含 `.gitignore`**（以及 `.git/`、`.github/`、`__pycache__/` 等缓存）；请用 `scripts/build_release_zip.py` 生成，避免手工打包带入。
+用 `scripts/build_release_zip.py` 从干净的受测版本构建。仅打包 `RELEASE_FILES` 发行清单中的普通文件，仓库内还要求 Git 已跟踪。无 Git 的发行副本仍按同一清单筛选。链接、私有草稿和 `.env` 等清单外文件不会进入 ZIP。脚本读取工作区内容，构建前仍需检查文件内容。新增发行文件时同步更新清单并纳入 Git。ZIP 清单和 CRC 校验通过后才替换输出。
 
 发布纪律：`lint + 测试 → 更新 CHANGELOG → 升版本号 → 打 annotated tag → build_release_zip → gh release create`；变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -177,7 +192,7 @@ gh release create vX.Y.Z stable-delivery-workflow.zip \
 
 ## 版本
 
-当前版本：**v1.6.0**
+当前版本为 **v2.0.0**。升级说明和完整变更见 [CHANGELOG](CHANGELOG.md)。
 
 ## 来源与致谢
 

@@ -3,7 +3,8 @@
 """DoD 可执行校验器：检查项目的「护栏就绪度」信号。
 
 用法:
-    python scripts/check_project.py [项目目录] [--commits N]
+    python scripts/check_project.py [项目目录] [--commits N] [--before-implementation]
+    --before-implementation  完整流程的开工前检查，允许尚未提交的文档，不要求已有交接记录
 
 检查项（逐项 ✓ / ✗）:
     G1  版本护栏   存在 .git 目录
@@ -11,11 +12,12 @@
     G3  纳入管理   AGENTS.md 与 docs/ 已跟踪且无未提交改动
     A1  交付规则   AGENTS.md 含 commit / 测试 / 语种 三类硬规则
     D1  规格文档   docs 双文档存在且表格已填写（启发式）
-    D2  数据设计   技术方案声明涉及数据库时，表设计文档存在且被链接
+    D2  数据设计   数据库声明、设计文档互链、表清单及字段类型
+    R2/R3 阶段放行  评审状态、授权及一致性依据；开工前检查时均须通过
     V1  验收清单   docs/acceptance-checklist.md 存在
     A2  自测命令   技术方案填写后，AGENTS.md 的运行/测试命令已填写
-    H1  交接记录   阶段四起：docs/handoff-record.md 结构完整且已同步到当前 commit
-    V2  验收结论   验收开始后，验收结论与验收人已填写
+    H1  交接记录   阶段四起：结构完整，后续提交有更新或本地校验证据
+    V2  验收结论   验收开始后，验收结论、验收人与日期已填写
 
 提示项（ℹ，不计入通过率）:
     C1  提交粒度   最近 N 次提交的文件数分布（>15 个文件视为「一锅烩」信号）
@@ -30,6 +32,7 @@ import importlib.util
 import re
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 try:
@@ -47,22 +50,40 @@ def run_git(args, cwd):
 
 def read_text(path: Path) -> str:
     try:
-        return path.read_text(encoding="utf-8")
-    except OSError:
+        return path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
         return ""
 
 
-def extract_command(text: str, labels) -> str:
-    """从 AGENTS.md 中提取「运行命令 / 测试命令」的值。"""
-    for label in labels:
-        m = re.search(rf"^\s*[-*]?\s*{re.escape(label)}\s*[:：]\s*(.*)$", text, re.M)
-        if m:
-            return m.group(1).strip()
-    return ""
+def without_examples(text):
+    """模板字段与链接只认正文，不采纳注释和围栏代码块中的例子。"""
+    return re.sub(r"<!--.*?-->|^[ \t]*(```|~~~)[^\n]*\n.*?^[ \t]*\1[ \t]*$",
+                  "", text, flags=re.S | re.M)
 
 
-def command_is_pending(value: str) -> bool:
-    return (not value) or any(x in value for x in ("填写后更新", "（如", "(如", "TODO", "TBD"))
+def field(text, *labels):
+    """只识别同一行中的唯一字段。空值不能借用下一行的标题、命令或签名。"""
+    pattern = "|".join(re.escape(label) for label in labels)
+    values = re.findall(rf"^[ \t]*[-*]?[ \t]*(?:{pattern})[ \t]*[:：]([^\r\n]*)",
+                        without_examples(text), re.M | re.I)
+    return values[0].strip() if len(values) == 1 else ""
+
+
+def placeholder(value):
+    return (value.strip(" `-_…./") in {"", "待填", "待确认", "无", "不适用", "未填写"}
+            or any(x in value for x in ("{{", "填写后更新", "待填写", "待补充", "（如", "(如"))
+            or bool(re.match(r"^(?:TODO|TBD)\b", value, re.I)))
+
+
+def valid_signature(value):
+    name, sep, day = value.rpartition("/")
+    if not sep or placeholder(name.strip()) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day.strip()):
+        return False
+    try:
+        date.fromisoformat(day.strip())
+    except ValueError:
+        return False
+    return True
 
 
 def acceptance_progress(text: str) -> bool:
@@ -71,36 +92,125 @@ def acceptance_progress(text: str) -> bool:
 
 
 def acceptance_conclusion(text: str) -> tuple:
-    """返回 (验收结论, 验收人)；未填写时为空串。"""
-    m = re.search(r"^\s*-\s*结论\s*[:：]\s*(.*)$", text, re.M)
-    conclusion = m.group(1).strip() if m else ""
-    if conclusion in {"通过 / 有条件通过 / 不通过", "通过/有条件通过/不通过"}:
+    """只验证签署字段，不能代替人判断验收是否通过。"""
+    conclusion = field(text, "结论")
+    if conclusion not in {"通过", "有条件通过", "不通过"}:
         conclusion = ""
-    m = re.search(r"^\s*-\s*验收人[^\n:：]*[:：]\s*(.*)$", text, re.M)
-    reviewer = m.group(1).strip() if m else ""
-    return conclusion, reviewer
+    signature = field(text, "验收人 / 日期", "验收人/日期", "验收人")
+    return conclusion, signature if valid_signature(signature) else ""
 
 
 def release_choice(text: str) -> str:
     """读取验收清单中「是否发布」的选择；未填写时返回空串（跳过发布是合法状态）。"""
-    m = re.search(r"^\s*-\s*是否发布[^\n:：]*[:：]\s*(.*)$", text, re.M)
-    value = m.group(1).strip() if m else ""
-    if value in {"立即发布 / 仅本地留痕（打 tag 不推送）/ 跳过", "立即发布/仅本地留痕/跳过"}:
-        return ""
-    return value
+    value = field(text, "是否发布")
+    return value if value in {"立即发布", "仅本地留痕（打 tag 不推送）", "仅本地留痕", "跳过"} else ""
 
 
 def db_declaration(text: str) -> str:
     """读取技术方案「是否涉及数据库」；返回 yes / no / 空串（未声明或占位）。"""
-    m = re.search(r"^\s*-\s*是否涉及数据库\s*[:：]\s*(.*)$", text, re.M)
-    if not m:
-        return ""
-    value = re.sub(r"\s+", "", m.group(1))
-    if value.startswith("是") and "否" not in value:
-        return "yes"
-    if value.startswith("否"):
-        return "no"
+    value = field(text, "是否涉及数据库")
+    return {"是": "yes", "否": "no"}.get(value, "")
+
+
+def section(text, title):
+    """读取模板的一个二级小节，包含下级标题。"""
+    for part in re.split(r"^##[ \t]+", text, flags=re.M)[1:]:
+        heading, _, body = part.partition("\n")
+        if title in heading:
+            return body
     return ""
+
+
+def has_doc_link(text, filename):
+    # 两份文档均在 docs/。仅接受同目录的实际 Markdown 链接，忽略示例代码和注释。
+    text = re.sub(r"`[^`\n]*`", "", without_examples(text))
+    return bool(re.search(r"(?<!!)\[[^\]\n]+\]\([ \t]*(?:\./)?" + re.escape(filename)
+                          + r"(?:#[^)\s]*)?[ \t]*\)", text))
+
+
+def table_data(text, first_columns, second_columns=()):
+    """按表头识别模板中的数据行，排除表头、对齐行和无关表格。"""
+    active = False
+    for line in without_examples(text).splitlines():
+        line = line.strip()
+        if not line.startswith("|"):
+            active = False
+            continue
+        cells = [c.strip().strip("`") for c in line.strip("|").split("|")]
+        if cells[0] in first_columns:
+            active = not second_columns or (len(cells) > 1 and cells[1] in second_columns)
+        elif active and not all(re.fullmatch(r":?-+:?", c) for c in cells):
+            yield cells
+
+
+def database_issues(target, tech_text, db_text):
+    issues = []
+    if not has_doc_link(section(tech_text, "数据库表设计"), "database-design.md"):
+        issues.append("技术方案第 5 节缺少指向 database-design.md 的有效链接")
+    if not (target / "docs/database-design.md").is_file():
+        return issues + ["缺少 docs/database-design.md"]
+    if not db_text.strip():
+        return issues + ["数据库设计文档为空"]
+    if not has_doc_link(db_text, "tech-design.md"):
+        issues.append("数据库设计未反向链接 tech-design.md")
+    if "{{" in db_text or "（表名）" in db_text:
+        issues.append("数据库设计仍含模板占位")
+    tables = [row[0] for row in table_data(section(db_text, "表清单"), {"表名", "表名称"})]
+    if not tables or any(placeholder(name) for name in tables):
+        issues.append("表清单缺少有效表名")
+    structure = section(db_text, "表结构")
+    parts = re.split(r"^###[ \t]+", structure, flags=re.M)
+    for name in tables:
+        if placeholder(name):
+            continue
+        # 单表可以直接在表结构下写字段。多表按表名匹配，防止借用其他表的字段。
+        body = structure if len(parts) == 1 and len(tables) == 1 else ""
+        for part in parts[1:]:
+            heading, _, content = part.partition("\n")
+            if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", heading):
+                body = content
+                break
+        rows = list(table_data(body, {"字段", "字段名", "字段名称"}, {"类型", "数据类型", "字段类型"}))
+        if not rows or any(len(row) < 2 or placeholder(row[0]) or placeholder(row[1]) for row in rows):
+            issues.append(f"{name} 缺少完整的表结构、字段名或字段类型")
+    return issues
+
+
+def design_version(text):
+    head = "\n".join(text.splitlines()[:8])
+    match = re.search(r"(?:^|[> \t])版本[：:][ \t]*(v?\d[\w.-]*)", head, re.M)
+    return match.group(1) if match else ""
+
+
+def review_issues(text, next_stage, database=None, product_version=""):
+    """只检查当前模板记录。评审与授权分开判断，不能从文档存在或表格已填推断。"""
+    issues = []
+    state = field(text, "评审状态")
+    version = design_version(text)
+    if state not in {"评审通过", "已跳过"}:
+        issues.append("评审尚未结束")
+    choice = field(text, "是否需要评审")
+    if ((state == "已跳过" and choice in {"是", "需要"})
+            or (state == "评审通过" and choice in {"否", "不需要"})):
+        issues.append("评审选择与状态冲突")
+    if field(text, "允许进入阶段" + next_stage) != "是":
+        issues.append(f"未放行阶段{next_stage}")
+    if placeholder(field(text, "授权依据")):
+        issues.append("缺少授权依据")
+    if not version or field(text, "评审版本") != version:
+        issues.append("评审版本缺失或与文档版本不一致")
+    if next_stage == "四":
+        if not product_version or field(text, "已核对产品版本") != product_version:
+            issues.append("请对照当前产品版本重新检查技术方案")
+        if field(text, "一致性检查") != "通过" or placeholder(field(text, "检查依据与未决事项")):
+            issues.append("一致性检查未通过或缺少依据")
+        if database is not None:
+            scope = field(text, "评审范围")
+            db_version = design_version(database)
+            if not db_version or not re.search(
+                    r"database-design\.md[` \t：:（(]*" + re.escape(db_version) + r"(?![\w.])", scope):
+                issues.append("技术评审范围缺少数据库文档或当前版本")
+    return issues
 
 
 def load_handoff_validator():
@@ -121,6 +231,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="检查项目的交付护栏就绪度信号")
     parser.add_argument("target", nargs="?", default=".", help="项目目录（默认当前目录）")
     parser.add_argument("--commits", type=int, default=5, help="C1 统计的最近提交数（默认 5）")
+    parser.add_argument("--before-implementation", action="store_true",
+                        help="完整流程开工前核对产品和技术评审、授权及一致性依据，暂不要求已提交文档和交接记录")
     args = parser.parse_args()
 
     target = Path(args.target).expanduser().resolve()
@@ -146,7 +258,9 @@ def main() -> int:
 
     required = ("AGENTS.md", "docs/product-design.md", "docs/tech-design.md",
                 "docs/acceptance-checklist.md")
-    if is_repo:
+    if args.before_implementation:
+        infos.append(("G3", "开工前允许未提交的设计文档，常规体检再核对 Git 跟踪状态"))
+    elif is_repo:
         st = run_git(["status", "--porcelain", "--", "AGENTS.md", "docs"], target)
         lines = [ln for ln in (st.stdout or "").splitlines() if ln.strip()]
         untracked = [ln[3:].strip() for ln in lines if ln.startswith("??")]
@@ -159,6 +273,8 @@ def main() -> int:
                 if r.returncode != 0:
                     not_tracked.append(rel)
         notes = []
+        if st.returncode:
+            notes.append("无法读取工作区状态")
         if missing:
             notes.append(f"缺少: {'、'.join(missing[:5])}")
         if untracked:
@@ -187,11 +303,12 @@ def main() -> int:
                     "见 risk-playbook D2/D4 → 按 assets/AGENTS.template.md 补齐规则"))
 
     d_ok, d_note = True, []
-    empty_row = re.compile(r"^\|\s*\|\s*\|\s*(必须|采用|备选)\s*\|", re.M)
-    empty_field = re.compile(r"^\|\s*(语言|框架|构建工具)\s*\|\s*\|\s*\|", re.M)
+    empty_row = re.compile(r"^\|[ \t]*\|[ \t]*\|[ \t]*必须[ \t]*\|", re.M)
+    empty_field = re.compile(r"^\|[ \t]*(语言|框架|构建工具)[ \t]*\|[ \t]*\|", re.M)
+    product_text = read_text(target / "docs/product-design.md")
+    tech_text = read_text(target / "docs/tech-design.md")
     doc_filled = {}
-    for rel in ("docs/product-design.md", "docs/tech-design.md"):
-        text = read_text(target / rel)
+    for rel, text in (("docs/product-design.md", product_text), ("docs/tech-design.md", tech_text)):
         filled = bool(text.strip()) and not (empty_row.search(text) or empty_field.search(text))
         doc_filled[rel] = filled
         if not text:
@@ -200,25 +317,38 @@ def main() -> int:
         elif not filled:
             d_ok = False
             d_note.append(f"{rel} 表格疑似未填写")
-    results.append(("D1", d_ok, "规格文档：docs 双文档存在且表格已填写" + (f"（{'；'.join(d_note)}）" if d_note else ""),
+    results.append(("D1", d_ok, "规格文档：" + ("双文档已填写" if d_ok else "；".join(d_note)),
                     "见 risk-playbook D1/D8 → 补做文档（模板见 assets/）"))
 
-    # D2：技术方案声明涉及数据库时，必须产出表设计文档并与技术方案互链
-    tech_text = read_text(target / "docs" / "tech-design.md")
+    # 用户可能已评审文档但尚未授权开发。仅在显式放行或开工前检查时要求放行证据。
+    preflight = args.before_implementation
+    wants_implementation = field(tech_text, "允许进入阶段四") == "是"
     db_state = db_declaration(tech_text)
+    database = read_text(target / "docs/database-design.md") if db_state == "yes" else None
+    checks = (("R2", "产品设计", product_text, "三"), ("R3", "技术设计", tech_text, "四"))
+    for code, label, doc, next_stage in checks:
+        state = field(doc, "评审状态") or "无当前评审记录"
+        description = f"{label}：{state}"
+        if preflight or wants_implementation or field(doc, "允许进入阶段" + next_stage) == "是":
+            issues = review_issues(doc, next_stage, database, design_version(product_text))
+            note = "；".join(issues) if issues else f"已记录进入阶段{next_stage}的授权"
+            results.append((code, not issues, f"{description}，{note}",
+                            "核对当前版本的用户决定与检查依据，未授权时暂停，不得代填"))
+        else:
+            infos.append((code, f"{description}，未记录进入阶段{next_stage}的授权"))
+
+    # D2：确认数据库声明，不能仅搜索文件名或检查文件存在。
     if db_state == "yes":
-        db_doc = target / "docs" / "database-design.md"
-        db_notes = []
-        if not db_doc.is_file():
-            db_notes.append("缺少 docs/database-design.md")
-        if "database-design.md" not in tech_text:
-            db_notes.append("技术方案未提供跳转链接")
-        note = f"（{'；'.join(db_notes)}）" if db_notes else ""
-        results.append(("D2", not db_notes, "数据库表设计：文档已产出并与技术方案互链" + note,
-                        "见 assets/database-design-template.md → 产出 docs/database-design.md，并在技术方案第 5 节链接"))
+        db_notes = database_issues(target, tech_text, database)
+        note = "；".join(db_notes) if db_notes else "文档互链、表清单与字段类型已核对"
+        results.append(("D2", not db_notes, "数据库表设计：" + note,
+                        "见 assets/database-design-template.md，补齐表清单、表结构和双向链接"))
     elif db_state == "no":
         infos.append(("D2", "数据库表设计：技术方案声明不涉及数据库，跳过"))
-    elif doc_filled.get("docs/tech-design.md", False):
+    elif preflight or wants_implementation or (doc_filled["docs/tech-design.md"] and "是否涉及数据库" in tech_text):
+        results.append(("D2", False, "数据库表设计：是否涉及数据库尚未明确",
+                        "在技术方案第 5 节填写「是」或「否」"))
+    elif doc_filled["docs/tech-design.md"]:
         infos.append(("D2", "数据库表设计：尚未声明是否涉及数据库，暂不检查"))
 
     v1_ok = (target / "docs" / "acceptance-checklist.md").is_file()
@@ -227,14 +357,13 @@ def main() -> int:
 
     # A2：技术方案填写后，运行/测试命令必须就绪（阶段四 AI 自测的前提）
     tech_filled = doc_filled.get("docs/tech-design.md", False)
-    run_cmd = extract_command(agents, ("运行命令", "Run command", "run command"))
-    test_cmd = extract_command(agents, ("测试命令", "Test command", "test command"))
-    cmd_missing = [n for n, ok in (("运行命令", not command_is_pending(run_cmd)),
-                                   ("测试命令", not command_is_pending(test_cmd))) if not ok]
+    run_cmd = field(agents, "运行命令", "Run command")
+    test_cmd = field(agents, "测试命令", "Test command")
+    cmd_missing = [name for name, cmd in (("运行命令", run_cmd), ("测试命令", test_cmd)) if placeholder(cmd)]
     a2_ok = not cmd_missing
-    if tech_filled:
-        cmd_note = f"（缺/未填: {'、'.join(cmd_missing)}）" if cmd_missing else ""
-        results.append(("A2", a2_ok, "自测命令：AGENTS.md 的运行/测试命令已填写" + cmd_note,
+    if tech_filled or preflight or wants_implementation:
+        cmd_note = f"缺/未填: {'、'.join(cmd_missing)}" if cmd_missing else "运行和测试命令已填写"
+        results.append(("A2", a2_ok, "自测命令：" + cmd_note,
                         "见 risk-playbook D4 → 在 AGENTS.md 填写运行/测试命令"))
     else:
         infos.append(("A2", "自测命令：技术方案尚未填写，暂不检查"))
@@ -242,46 +371,52 @@ def main() -> int:
     # H1：阶段四起必须维护交接记录（结构完整 + 与代码提交同步）
     record_rel = "docs/handoff-record.md"
     record_path = target / record_rel
-    if tech_filled:
+    # 旧项目和独立交接也可做体检，但记录存在本身不代表用户授权开发。
+    prior_record = ""
+    if is_repo and commit_count and not preflight:
+        r = run_git(["log", "-1", "--format=%H", "--", record_rel], target)
+        prior_record = r.stdout.strip() if r.returncode == 0 else ""
+    if preflight:
+        infos.append(("H1", "开工前检查不要求事先创建交接记录"))
+    elif wants_implementation or record_path.is_file() or prior_record:
         if not record_path.is_file():
             results.append(("H1", False, "交接记录：docs/handoff-record.md 尚未创建",
-                            "见 references/handoff-record.md → 阶段四开工先运行 handoff_record.py init"))
+                            "见 references/handoff-record.md，确认已放行后再建立或恢复交接记录"))
         else:
             notes = []
             validator = load_handoff_validator()
             record_text = read_text(record_path)
             if validator:
                 notes.extend(validator.validate_text(record_text))
-            elif not record_text.strip():
-                notes.append("记录为空")
+            else:
+                notes.append("无法加载交接记录校验器")
             if is_repo:
-                r = run_git(["log", "-1", "--format=%h", "--", record_rel], target)
-                rec_commit = (r.stdout or "").strip()
-                if not rec_commit:
+                if not prior_record or run_git(["cat-file", "-e", f"HEAD:{record_rel}"], target).returncode:
                     notes.append("记录尚未提交")
-                else:
-                    r = run_git(["rev-list", "--count", f"{rec_commit}..HEAD"], target)
+                elif validator:
                     try:
-                        behind = int((r.stdout or "0").strip())
-                    except ValueError:
-                        behind = 0
-                    if behind > 0:
-                        notes.append(f"记录落后 {behind} 个提交")
+                        behind = validator.unverified_commit_count(target, prior_record)
+                    except RuntimeError as exc:
+                        notes.append(f"无法核对提交：{exc}")
+                    else:
+                        if behind:
+                            notes.append(f"{behind} 个提交缺少交接更新或本地校验证据")
             note = f"（{'；'.join(notes[:3])}）" if notes else ""
             desc = ("交接记录：结构完整且已同步到当前 commit" if not notes
                     else "交接记录：结构 / 同步状态待处理" + note)
             results.append(("H1", not notes, desc,
-                            "见 references/handoff-record.md → update 记录，或 check --stamp 校验"))
+                            "核对历史提交，刷新并提交记录。check --stamp 仅用于后续提交"))
     else:
-        infos.append(("H1", "交接记录：技术方案尚未填写（阶段四未开始），暂不检查"))
+        infos.append(("H1", "交接记录：尚无阶段四放行或交接记录，暂不检查"))
 
     # V2：验收开始后，结论与验收人必须落字
     acceptance = read_text(target / "docs" / "acceptance-checklist.md")
     conclusion, reviewer = acceptance_conclusion(acceptance)
-    if acceptance_progress(acceptance):
+    if acceptance_progress(acceptance) or conclusion or reviewer:
         v2_ok = bool(conclusion and reviewer)
-        results.append(("V2", v2_ok, "验收结论：结论与验收人已填写",
-                        "见 risk-playbook D11 → 完成验收清单并签署结论"))
+        note = f"结论为「{conclusion}」，验收人及日期已填写" if v2_ok else "缺少有效的结论、验收人或日期"
+        results.append(("V2", v2_ok, "验收结论：" + note,
+                        "见 risk-playbook D11，填写验收结论，并由验收人按「姓名 / YYYY-MM-DD」签署"))
     else:
         infos.append(("V2", "验收结论：验收尚未开始，暂不检查"))
 
@@ -291,7 +426,7 @@ def main() -> int:
         infos.append(("V3", "发布（可选）：docs/release-record.md 已归档"))
     elif choice:
         infos.append(("V3", f"发布（可选）：验收清单记录「{choice}」——跳过不影响闭环"))
-    elif conclusion and reviewer:
+    elif conclusion in {"通过", "有条件通过"} and reviewer:
         infos.append(("V3", "发布（可选）：尚未记录「是否发布」——跳过不影响闭环（见 references/release-subflow.md）"))
 
     c1_info = ""

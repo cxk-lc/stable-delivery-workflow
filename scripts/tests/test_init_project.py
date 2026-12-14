@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""init_project.py 回归测试（T1–T8）
+"""init_project.py 回归测试
 
 运行方式（技能仓库根目录）:
     python -m unittest discover -s scripts/tests -v
@@ -14,6 +14,8 @@
     T6  参数组合：--no-commit / --commit-msg / --remote
     T7  assets 缺失：降级兜底，产物与正常路径逐字一致
     T8  --dry-run：不落盘，输出"将执行"步骤
+    T9–T13  工作区保护、语种、提交失败
+    T14–T18  受控路径保护、Git 异常与兜底模板
 """
 import builtins
 import importlib.util
@@ -336,6 +338,88 @@ class TestInitProject(unittest.TestCase):
             self.assertIn("提交失败", r.stdout)
             self.assertEqual(git_out(target, "config", "--local", "--get", "user.name"), "T")
             self.assertEqual(git_out(target, "config", "--local", "--get", "user.email"), "t@t")
+
+    def test_t14_keep_unstaged_deletions(self):
+        """T14 已跟踪的删除保持原样，演练和实际执行均不误判为新骨架。"""
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "app"
+            make_repo(target)
+            self.assertEqual(run_init(target).returncode, 0)
+            before = git_out(target, "rev-parse", "HEAD")
+            removed = ("AGENTS.md", ".gitignore", "docs/tech-design.md")
+            for rel in removed:
+                (target / rel).unlink()
+            status = git_out(target, "status", "--porcelain")
+            for args in (("--dry-run",), ("--no-commit",), ()):
+                with self.subTest(args=args):
+                    r = run_init(target, *args)
+                    self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
+                    self.assertIn("保留", r.stdout)
+                    self.assertFalse(any((target / rel).exists() for rel in removed))
+                    self.assertEqual(git_out(target, "rev-parse", "HEAD"), before)
+                    self.assertEqual(git_out(target, "status", "--porcelain"), status)
+
+    def test_t15_keep_staged_deletion_and_rename(self):
+        """T15 已暂存的删除和重命名源路径均不得重建，暂存树保持原样。"""
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "app"
+            make_repo(target)
+            self.assertEqual(run_init(target).returncode, 0)
+            git_out(target, "rm", "--", "docs/acceptance-checklist.md")
+            git_out(target, "mv", "AGENTS.md", "rules.md")
+            before = git_out(target, "write-tree")
+            commit = git_out(target, "rev-parse", "HEAD")
+            r = run_init(target)
+            self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
+            self.assertFalse((target / "AGENTS.md").exists())
+            self.assertFalse((target / "docs/acceptance-checklist.md").exists())
+            self.assertTrue((target / "rules.md").exists())
+            self.assertEqual(git_out(target, "write-tree"), before)
+            self.assertEqual(git_out(target, "rev-parse", "HEAD"), commit)
+
+    def test_t16_skip_worktree_and_new_files(self):
+        """T16 隐式缺失的索引路径受保护，仍可补齐真正新增的文件。"""
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "app"
+            make_repo(target)
+            filename = "agents.md" if os.name == "nt" else "AGENTS.md"
+            (target / filename).write_text("custom rules", encoding="utf-8")
+            git_out(target, "add", filename)
+            git_out(target, "commit", "-m", "custom rules")
+            git_out(target, "update-index", "--skip-worktree", filename)
+            (target / filename).unlink()
+            r = run_init(target)
+            self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
+            self.assertFalse((target / "AGENTS.md").exists())
+            self.assertEqual(git_out(target, "show", f"HEAD:{filename}"), "custom rules")
+            self.assertTrue((target / "docs/product-design.md").is_file())
+
+    def test_t17_broken_git_state(self):
+        """T17 仓库状态不可读时，在创建骨架和修改远端前退出。"""
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "app"
+            make_repo(target)
+            (target / ".git" / "index").write_bytes(b"invalid test index")
+            r = run_init(target, "--remote", "https://example.com/repo.git")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("Git", r.stdout)
+            self.assertFalse((target / "AGENTS.md").exists())
+            self.assertFalse((target / "docs").exists())
+            self.assertEqual(git_out(target, "remote"), "")
+
+    def test_t18_template_source_parity(self):
+        """T18 每个兜底模板与 assets 原件逐字一致，含所有评审字段和占位符。"""
+        spec = importlib.util.spec_from_file_location("init_project_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for name, fallback in (
+            ("AGENTS.template.md", module.AGENTS_FALLBACK),
+            ("product-design-template.md", module.PRODUCT_FALLBACK),
+            ("tech-design-template.md", module.TECH_FALLBACK),
+            ("acceptance-checklist.md", module.ACCEPTANCE_FALLBACK),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(fallback, (SKILL_ROOT / "assets" / name).read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -134,7 +134,7 @@ def main() -> int:
 
     print("[i] R4 资源索引一致性：已由 R1 覆盖")
     print()
-    print("结论：" + ("全部通过，可发布。" if ok else "存在失效项，请修复后再发布。"))
+    print("结论：" + ("引用检查全部通过。发布前仍需完成回归测试及版本确认。" if ok else "存在失效项，请修复后再发布。"))
     return 0 if ok else 1
 
 

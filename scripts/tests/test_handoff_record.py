@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""handoff_record.py 回归测试（HR1–HR9）
+"""handoff_record.py 回归测试
 
 运行方式（技能仓库根目录）:
     python -m unittest discover -s scripts/tests -v
@@ -256,9 +256,84 @@ class TestHandoffRecord(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             self.assertEqual(text.count("- [x] 记一笔"), 1, msg="人工勾选被丢失或重复")
             self.assertEqual(text.count("- [ ] 记一笔"), 0, msg="已勾选条目被重置")
+            self.assertNotIn("完成「记一笔」", text)
+            self.assertIn("1. 完成「月度报表」", text)
             self.assertEqual(text.count("自定决策：先做本地版"), 1, msg="人工决策被重复/丢失")
             self.assertEqual(len(re.findall(r"· 刷新记录（按目录与设计文档重新取证）", text)), 1,
                              msg="同一 HEAD 的重复刷新不应重复记流水")
+
+    def test_checked_items_stay_done_after_description_change(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = make_project(td)
+            run_handoff(target, "init", "--no-hook")
+            path = record_path(target)
+            text = path.read_text(encoding="utf-8").replace("- [ ] ", "- [X] ")
+            path.write_text(text, encoding="utf-8")
+            product = target / "docs/product-design.md"
+            product.write_text(product.read_text(encoding="utf-8").replace(
+                "记录收支流水", "记录单笔收支流水"), encoding="utf-8")
+            result = run_handoff(target, "update", "--no-hook")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("完成「", text)
+            self.assertNotIn("- [ ] 记一笔", text)
+            self.assertIn("核对自测证据", text)
+
+    def test_refresh_preserves_progress_before_first_feature_commit(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = make_project(td)
+            run_handoff(target, "init", "--no-hook")
+            path = record_path(target)
+            text = path.read_text(encoding="utf-8")
+            edits = {"1. 已完成内容": "- 人工确认收支录入可用（尚未验收）", "2. 变更范围": "- 暂不动历史账目",
+                     "3. 关键决策": "- 使用本地数据库（暂无联网需求）",
+                     "7. 关联设计文档": "- 详见 docs/extra.md", "6. 下一步计划": "1. 完成「人工抽查」",
+                     "9. 交接提示": "- 本次为内部测试，先核对账目"}
+            for title, entry in edits.items():
+                text = text.replace("## " + title, "## " + title + "\n\n" + entry)
+            path.write_text(text, encoding="utf-8")
+            # 仅文档、忽略文件、未跟踪源码分别覆盖 new-project 和 existing-new-session。
+            (target / "build").mkdir()
+            (target / "build/generated.py").write_text("pass\n", encoding="utf-8")
+            for mode in ("new-project", "existing-new-session"):
+                if mode == "existing-new-session":
+                    (target / "入口.py").write_text("pass\n", encoding="utf-8")
+                result = run_handoff(target, "update", "--no-hook")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                text = path.read_text(encoding="utf-8")
+                self.assertIn("mode: " + mode, text)
+                for entry in edits.values():
+                    self.assertEqual(text.count(entry), 1, entry)
+
+    def test_context_checkbox_updates_matching_task_in_place(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = make_project(td)
+            run_handoff(target, "init", "--no-hook")
+            ctx = Path(td) / "active.md"
+            ctx.write_text("## 未完成事项\n- [x] 记一笔\n- [ ] 手工校对\n", encoding="utf-8")
+            for _ in range(2):
+                result = run_handoff(target, "update", "--mode", "continue",
+                                     "--context", str(ctx), "--no-hook")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            text = record_path(target).read_text(encoding="utf-8")
+            self.assertIn("- [x] 记一笔：记录收支流水", text)
+            self.assertNotIn("- [ ] 记一笔", text)
+            self.assertNotIn("完成「记一笔」", text)
+            self.assertEqual(text.count("完成「手工校对」"), 1)
+
+    def test_unmergeable_manual_sections_preserved_on_disk(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = make_project(td)
+            run_handoff(target, "init", "--no-hook")
+            path = record_path(target)
+            original = path.read_bytes()
+            for extra in ("\n## 人工备注\n- 原始需求", "\n## 关键决策\n- 额外决策"):
+                data = original + extra.encode("utf-8")
+                path.write_bytes(data)
+                result = run_handoff(target, "update", "--no-hook")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("已保留原文件", result.stdout)
+                self.assertEqual(path.read_bytes(), data)
 
     def test_hr7_template_fallback_parity(self):
         """HR7 模板缺失降级：产物与 assets 路径逐字一致。"""
@@ -290,6 +365,7 @@ class TestHandoffRecord(unittest.TestCase):
             def normalize(text):
                 text = re.sub(r"^updated_at:.*$", "", text, flags=re.M)
                 text = re.sub(r"^head:.*$", "", text, flags=re.M)
+                text = re.sub(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} · ", "<time> · ", text)
                 return re.sub(r"\b[0-9a-f]{7,40}\b", "<hash>", text)
 
             self.assertEqual(normalize(outputs["normal"]), normalize(outputs["degrade"]),
@@ -328,8 +404,10 @@ class TestHandoffRecord(unittest.TestCase):
             self.assertIn("提交门禁", blocked.stdout + blocked.stderr)
 
             stamp = run_handoff(target, "check", "--stamp")
-            self.assertEqual(stamp.returncode, 0, msg=stamp.stdout + stamp.stderr)
-            passed = git(target, "commit", "-m", "feat: 校验后提交")
+            self.assertNotEqual(stamp.returncode, 0, msg="不能为尚未纳入索引的记录签发校验签")
+            self.assertNotEqual(git(target, "commit", "-m", "feat: 缺记录").returncode, 0)
+            git(target, "add", "docs/handoff-record.md")
+            passed = git(target, "commit", "-m", "feat: 首次提交交接记录")
             self.assertEqual(passed.returncode, 0, msg=passed.stdout + passed.stderr)
 
     def test_hr9_dry_run_and_rebuild(self):

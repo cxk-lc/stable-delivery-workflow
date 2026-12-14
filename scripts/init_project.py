@@ -35,7 +35,7 @@ commit 信息语种:
       --commit-msg 指定首次提交信息（--no-commit 时不需要）。
 
 安全约定:
-    - 不删除、不覆盖任何已存在的文件
+    - 不删除、不覆盖已有文件，不重建已跟踪的删除、重命名源路径或未检出文件
     - 不重复初始化已有仓库
     - 不把已有未提交改动混入首次提交：只 add 本次创建的文件；
       若发现已有暂存改动，则跳过自动提交并提示手动处理
@@ -81,8 +81,15 @@ AGENTS_FALLBACK = """# AGENTS.md
 1. **每完成一个可验证的功能或修复后必须创建 Git commit**，保留可追踪的版本快照，便于随时回退。
 2. **每次改动后必须编写或更新相关测试**，并在交付前确保所有测试与验收全部通过。
 3. **所有 Git commit 信息统一使用{{COMMIT_LANG}}**（初始化时确认，如需变更请同步修改本文件）。
-4. **每次 commit 前必须更新或校验交接记录**（`docs/handoff-record.md`）：更新记录内容，或执行技能包中的 `scripts/handoff_record.py check . --stamp`；pre-commit 钩子会强制拦截未更新/未校验的提交。记录须覆盖七节：已完成内容 / 变更范围 / 关键决策 / 未完成事项 / 风险或阻塞 / 下一步计划 / 关联设计文档。
+4. **阶段四建立交接记录后，每次 commit 前更新或校验**。把 `docs/handoff-record.md` 与改动一起暂存。若交接信息不变，暂存改动后运行技能包的 `scripts/handoff_record.py check . --stamp`。确认 pre-commit 已接入，未接入时手动运行 `check . --staged`。首次开工前的初始化和设计提交无需交接记录。
 5. **不提交密钥与敏感数据**：不要提交 `.env`、密钥、客户数据；配置示例写入 `.env.example`。
+
+## 设计评审与开工
+
+- 完整流程按顺序读取 `docs/product-design.md` 第 8 节和 `docs/tech-design.md` 第 7 节。产品放行后才能开始技术设计。涉及数据库时把 `docs/database-design.md` 纳入技术评审。
+- 分别提供评审机会，记录用户选择和下一阶段授权。仅要求整理文档、认可讨论方向或要求暂停时，不得擅自推进。已有明确授权按范围执行，不重复询问。
+- AI 在技术评审前检查全部设计的一致性。即使用户跳过人工评审，也须完成检查。解决阻塞问题且获得开发授权后才能为阶段四建立交接记录并实现。
+- 实质性变更只复审受影响内容，复查一致性。新会话先核对版本、用户授权和未决事项。已确认的精简流程按约定范围执行，保留 Git、自测和人工验收。
 
 ## 项目信息
 
@@ -91,7 +98,7 @@ AGENTS_FALLBACK = """# AGENTS.md
 - 运行命令：（如 npm start，填写后更新）
 - 测试命令：（如 npm test，填写后更新）
 - 目录说明：
-  - `docs/`：产品设计文档（product-design.md）、技术方案文档（tech-design.md）、开发进度交接记录（handoff-record.md）
+  - `docs/`：产品设计、技术方案、数据库设计（如涉及）、开发进度交接记录（handoff-record.md）
   - 其他目录：（按需补充）
 
 ## 边界约定
@@ -148,7 +155,28 @@ PRODUCT_FALLBACK = """# 产品设计文档 · {{PROJECT_NAME}}
 
 ## 7. 待确认问题
 
-- 
+- 记录问题、影响及处理结果。影响技术设计的问题解决前，保留「允许进入阶段三」为「否」。
+
+## 8. 产品设计文档评审（阶段二→三）
+
+> 先展示文档和摘要，说明主流程、范围与排除项、业务规则、边界、验收要点、未决事项和 Demo 反馈（如有）。让用户选择评审、跳过评审或继续完善。已有明确选择时直接记录。
+> 评审状态可选「待询问 / 待评审 / 需修订 / 待复审 / 评审通过 / 已跳过」。只有用户授权继续且无阻塞，才将放行字段改为「是」。跳过评审时注明依据，不代签。
+> 评审版本只填本页顶部版本（如 v0.1），授权依据写明用户指令及范围。实质性变更后保留历史记录，更新版本并重新取得相应授权。
+
+- 是否需要评审：
+- 评审状态：待询问
+- 评审范围：
+- 评审版本：
+- 评审结论：
+- 评审人 / 日期：
+- 修改意见：
+- 授权依据：
+- 允许进入阶段三：否
+
+### 变更与复审记录
+
+| 日期及版本 | 修改前 → 修改后 | 原因与影响 | 用户决定及授权范围 |
+|---|---|---|---|
 """
 
 TECH_FALLBACK = """# 技术方案文档 · {{PROJECT_NAME}}
@@ -198,15 +226,42 @@ TECH_FALLBACK = """# 技术方案文档 · {{PROJECT_NAME}}
 
 > 填写后请同步更新 `AGENTS.md` 的"项目信息"一节。
 
-## 7. 文档审核（阶段三→四）
+## 7. 技术设计文档审核（阶段三→四）
 
-> 阶段四开工前必须询问一次是否审核文档；本节只记录结果，不代替询问。
-> 选择「需要审核」时，须等用户逐项确认并明确发出继续指令后，才能进入阶段四。
+### AI 一致性检查
 
-- 是否审核：需要 / 不需要（直接开始阶段四）
-- 审核结论：通过 / 需修订 / 未审核
-- 审核人 / 日期：
-- 备注：
+> 在技术评审前核对产品、技术、数据库设计（如涉及）和验收要点。逐项记录文档版本、章节、证据及未决事项。检查结果填「待检查 / 通过 / 有阻塞」。即使用户跳过人工评审也要检查，修改后复查。
+
+- 一致性检查：待检查
+- 已核对产品版本：
+- 检查依据与未决事项：
+
+| 核对项 | 依据与发现 | 处理结果 |
+|---|---|---|
+| 需求覆盖、范围、业务规则、角色权限 | | |
+| 数据结构、关系与约束（如涉及） | | |
+| 验收与测试、未决事项、文档链接 | | |
+
+### 用户评审与开发授权
+
+> 展示方案、备选取舍及风险。涉及数据库时列明数据库文档及版本，允许只重点评审表设计。未变的产品文档不用重复评审。
+> 评审状态可选「待询问 / 待评审 / 需修订 / 待复审 / 评审通过 / 已跳过」。仅在一致性检查通过、用户授权开发且无阻塞时将放行字段改为「是」。跳过评审时注明依据，不代签。
+> 评审版本只填本页顶部版本（如 v0.1）。涉及数据库时，在评审范围中另写文件名和版本（如 database-design.md v0.1）。授权依据写明用户指令及范围。实质性变更后保留历史记录，更新版本并重新取得相应授权。
+
+- 是否需要评审：
+- 评审状态：待询问
+- 评审范围：
+- 评审版本：
+- 评审结论：
+- 评审人 / 日期：
+- 修改意见：
+- 授权依据：
+- 允许进入阶段四：否
+
+### 变更与复审记录
+
+| 日期及版本 | 修改前 → 修改后 | 原因与影响 | 用户决定及授权范围 |
+|---|---|---|---|
 """
 
 ACCEPTANCE_FALLBACK = """# 人工验收清单 · {{PROJECT_NAME}}
@@ -236,13 +291,16 @@ ACCEPTANCE_FALLBACK = """# 人工验收清单 · {{PROJECT_NAME}}
 - [ ] 测试全部通过（含 Agent 提交的证据）
 - [ ] 文档已同步更新（规格变化已回写）
 - [ ] 涉及数据库时，数据库表设计文档已产出并与技术方案互链
-- [ ] 交接记录已更新至当前 commit（docs/handoff-record.md）
+- [ ] 交接记录覆盖本次交付，交接信息未变的提交有校验依据（docs/handoff-record.md）
 
 ## 5. 验收结论
 
 - 结论：通过 / 有条件通过 / 不通过
 - 遗留问题：
+- 验收 commit：
 - 验收人 / 日期：
+
+> 填写实际受测的完整 commit 哈希。验收人和日期在同一行按「姓名 / YYYY-MM-DD」填写。
 
 ## 6. 发布（可选）
 
@@ -545,12 +603,23 @@ def is_identity_error(text: str) -> bool:
     ))
 
 
-def has_staged_changes(status_text: str) -> bool:
-    """从 git status --porcelain 判断是否存在已暂存改动。"""
-    for line in (status_text or "").splitlines():
-        if len(line) >= 2 and line[0] not in (" ", "?", "!"):
-            return True
-    return False
+def repository_state(target, candidates):
+    """返回暂存状态、工作区状态和不可重建的路径。读取失败时禁止写入。"""
+    # 禁用重命名折叠，保留删除源路径。NUL 分隔可正确处理含空格、换行的文件名。
+    status = run_git(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames"], target)
+    if status.returncode:
+        raise RuntimeError("无法读取 Git 工作区状态：" + status.stderr.strip())
+    records = [s for s in status.stdout.split("\0") if s]
+    staged = any(s[0] not in (" ", "?", "!") for s in records)
+    protected = {Path(s[3:]) for s in records}
+    # skip-worktree 等路径可能不出现在 status 中，必须同时查询索引。
+    # Git 的 pathspec 默认区分大小写，即使在 Windows 上也会漏掉 agents.md。
+    specs = [f":(icase){name}" for name in candidates]
+    indexed = run_git(["ls-files", "--cached", "-z", "--", *specs], target)
+    if indexed.returncode:
+        raise RuntimeError("无法读取 Git 索引：" + indexed.stderr.strip())
+    protected.update(Path(s) for s in indexed.stdout.split("\0") if s)
+    return staged, bool(records), protected
 
 
 def main() -> int:
@@ -626,25 +695,6 @@ def main() -> int:
             return 1
         steps.append("已初始化 Git 仓库（分支 main）")
 
-    # 记录写入前的仓库状态：只把本次创建的文件纳入首次提交
-    pre_status = None
-    pre_staged = False
-    pre_dirty = False
-    if (target / ".git").exists():
-        r_status = run_git(["status", "--porcelain"], target)
-        if r_status.returncode == 0:
-            pre_status = r_status.stdout or ""
-            pre_staged = has_staged_changes(pre_status)
-            pre_dirty = bool(pre_status.strip())
-        else:
-            # 状态不可读时保守处理：不自动提交，避免污染
-            pre_staged = True
-            pre_dirty = True
-    if pre_staged:
-        steps.append("检测到已有暂存改动：为避免混入首次提交，将跳过自动提交（本次创建的文件不暂存）")
-    elif pre_dirty:
-        steps.append("检测到已有未提交改动：首次提交只包含本次创建的文件")
-
     # ── 3~5. 写入骨架文件（不覆盖已存在） ─────────────────────
     files = [
         (target / "AGENTS.md",
@@ -657,18 +707,43 @@ def main() -> int:
          render(load_template("acceptance-checklist.md", ACCEPTANCE_FALLBACK), project_name, commit_lang)),
         (target / ".gitignore", GITIGNORE),
     ]
+    pre_staged = False
+    protected = set()
+    if (target / ".git").exists():
+        candidates = [path.relative_to(target).as_posix() for path, _ in files]
+        try:
+            pre_staged, pre_dirty, protected = repository_state(target, candidates)
+        except RuntimeError as exc:
+            print(f"[x] {exc}\n未写入骨架文件，未修改远端或提交。")
+            return 1
+        if pre_staged:
+            steps.append("检测到已有暂存改动：为避免混入首次提交，将跳过自动提交（本次创建的文件不暂存）")
+        elif pre_dirty:
+            steps.append("检测到已有未提交改动：首次提交只包含本次创建的文件")
+
     created = []
     for path, content in files:
         rel = path.relative_to(target)
-        if path.exists():
+        if path.exists() or path.is_symlink():
             steps.append(f"已存在，跳过: {rel}")
+            continue
+        if rel in protected:
+            steps.append(f"保留 Git 中的删除、重命名或未检出状态，跳过: {rel}")
+            continue
+        if path.parent.resolve() != path.parent:
+            steps.append(f"父目录指向其他路径，跳过: {rel}")
             continue
         if args.dry_run:
             steps.append(f"将创建: {rel}")
             created.append(rel.as_posix())
             continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("x", encoding="utf-8") as output:
+                output.write(content)
+        except OSError as exc:
+            print(f"[x] 无法安全创建 {rel}，已停止初始化：{exc}")
+            return 1
         steps.append(f"已创建: {rel}")
         created.append(rel.as_posix())
 
@@ -720,11 +795,14 @@ def main() -> int:
             steps.append("暂存失败（可能被 .gitignore 忽略）: " + (r_add.stderr or r_add.stdout or "").strip())
             exit_code = 1
         else:
-            staged = run_git(["diff", "--cached", "--name-only"], target)
-            staged_files = [ln.strip() for ln in (staged.stdout or "").splitlines() if ln.strip()]
-            unexpected = sorted(set(staged_files) - set(created))
-            if unexpected:
-                steps.append("检测到意外暂存的已有改动，跳过提交易免受污染: " + "、".join(unexpected[:5]))
+            staged = run_git(["diff", "--cached", "--no-renames", "--name-only", "-z"], target)
+            staged_files = {name for name in staged.stdout.split("\0") if name}
+            if staged.returncode:
+                steps.append("无法核对 Git 暂存区，跳过提交：" + staged.stderr.strip())
+                exit_code = 1
+            elif staged_files != set(created):
+                unexpected = sorted(staged_files.symmetric_difference(created))
+                steps.append("暂存区与本次创建清单不一致，跳过提交: " + "、".join(unexpected[:5]))
                 exit_code = 1
             else:
                 r = run_git(["commit", "-m", commit_msg], target)
@@ -764,7 +842,7 @@ def main() -> int:
     print("下一步（进入阶段二 · 产品设计）:")
     print("  1. 打开你的 AI 编程工具（Codex / Claude Code 等），加载本项目目录")
     print("  2. 粘贴提示词（见 skill stable-delivery-workflow 的 references/prompt-templates.md C-1）")
-    print("  3. 讨论出 MVP 后，填好 docs/product-design.md 并请用户确认")
+    print("  3. 完成 docs/product-design.md 后，在第 8 节记录评审选择与阶段三授权")
     if args.dry_run:
         print()
         print("演练完成：未做任何修改；去掉 --dry-run 即实际执行。")
