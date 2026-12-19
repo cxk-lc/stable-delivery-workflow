@@ -17,10 +17,11 @@
 - **五阶段闭环**：环境搭建 → 产品设计 → 技术设计 → 产品实现 → 人工验证
 - **分阶段评审**。阶段二结束时提供产品评审，阶段三结束时提供技术评审（含适用的数据库设计）。分别记录评审决定和推进授权。用户已明确授权的范围不重复询问，要求暂停时停止推进。
 - **数据库表设计**：项目涉及数据库时，阶段三单独产出 `docs/database-design.md`，并在技术方案中互链；`check_project.py` D2 校验
+- **阶段四任务规划、并行派发与进度查询**：开工写代码前先依据设计文档生成 `docs/phase-4-plan.md`（批次、任务明细、DAG 依赖与多智能体/多会话并行派发建议），由用户自主选择串行或并行开发；开发中随时用 `scripts/phase_plan.py progress` 输出标准 5 列 Markdown 进度表（`⬜`/`🚧`/`✅`/`⛔`）。
 - **开发进度交接记录**。阶段四按项目和会话状态生成 `docs/handoff-record.md`，此后提交前更新或校验。Git 钩子校验将要提交的版本，支持多工作树。也可单独生成交接文档。
 - **三重护栏（不可裁剪）**：Git 版本管理、代理自测能力、人工验证
 - **发布为可选子流程**：验收签署后询问一次是否发布；跳过不影响闭环（不记为未完成、不计入任何通过率）
-- **开箱即用的工具**。项目初始化脚本、9 份文档模板、分阶段提示词和风险诊断手册
+- **开箱即用的工具**。项目初始化脚本、10 份文档模板、分阶段提示词和风险诊断手册
 - **按需伸缩**：简单需求走精简路径，复杂需求走完整流程
 - **commit 语种可配置**：首次提交前确认；未手动指定时默认采用用户当前系统语言（自动检测，检测失败回退简体中文）
 - **存量仓库安全**：初始化只提交本次创建的文件；已有暂存改动时跳过自动提交，不把 WIP / 未跟踪文件卷进首提
@@ -33,16 +34,18 @@ stable-delivery-workflow/
 ├── .github/workflows/ci.yml         # CI：lint + 回归测试（Linux / Windows）
 ├── scripts/
 │   ├── init_project.py              # 项目初始化脚本（目录 + Git + AGENTS.md + docs 三份骨架 + 仅提交本次创建文件）
+│   ├── phase_plan.py                # 阶段四任务规划：init / validate（DAG）/ progress（Markdown 进度表）/ update
 │   ├── handoff_record.py            # 交接记录：init / update / check / install-hook（阶段四与独立调用共用）
-│   ├── check_project.py             # DoD 可执行校验器（护栏信号自查，含交接记录 H1）
+│   ├── check_project.py             # DoD 可执行校验器（护栏信号自查，含任务计划 P1 与交接记录 H1）
 │   ├── lint_references.py           # 引用 / 占位符 / frontmatter lint（维护者发布前检查）
 │   ├── build_release_zip.py         # 按发行清单打包并核对 ZIP 内容和 CRC
-│   └── tests/                       # 脚本回归测试（T / B / C / H / L）
+│   └── tests/                       # 脚本回归测试（T / B / C / H / L / P）
 ├── references/
 │   ├── methodology.md               # 完整方法论：阶段详解 / 通用原则 / 风险全表
+│   ├── phase-plan.md                # 阶段四任务规划规范：4A/4B / DAG 与并行护栏 / Markdown 进度表
 │   ├── handoff-record.md            # 交接记录规范：场景判定 / 七节结构 / 提交门禁
 │   ├── release-subflow.md           # 发布子流程（可选）：触发时机 / S0-S5 / 可选约束 CN1-CN9
-│   ├── prompt-templates.md          # 各阶段提示词模板（C-1 ~ C-10，可直接粘贴给编程代理）
+│   ├── prompt-templates.md          # 各阶段提示词模板（C-1 ~ C-13，可直接粘贴给编程代理）
 │   ├── risk-playbook.md             # 风险诊断手册：症状 → 根因 → 动作
 │   └── tooling-matrix.md            # 验证工具适配矩阵（能力 × 工具 + 能力齐备三问）
 └── assets/                          # 模板唯一权威源
@@ -50,6 +53,7 @@ stable-delivery-workflow/
     ├── product-design-template.md   # 产品设计文档模板
     ├── tech-design-template.md      # 技术方案文档模板（含数据库表设计链接位）
     ├── database-design-template.md  # 数据库表设计文档模板（涉及数据库时产出）
+    ├── phase-4-plan-template.md     # 阶段四任务规划与并行派发台账模板
     ├── acceptance-checklist.md      # 人工验收清单模板（含「是否发布」签署栏）
     ├── issue-report-template.md     # 问题反馈单模板（C-7 完整版）
     ├── release-record-template.md   # 发布记录模板（阶段五·发布子流程，可选）
@@ -151,7 +155,7 @@ python scripts/handoff_record.py check . --stamp
 | ① 环境搭建 | Git + AGENTS.md，一次性基座 | 受控项目环境 |
 | ② 产品设计 | 砍到 MVP，写成文档 | 产品设计文档 |
 | ③ 技术设计 | 只锁定大方向；涉及数据库时另出表设计文档 | 技术方案文档（+ 数据库表设计，如涉及） |
-| ④ 产品实现 | 代理实现 + 自测 + 交接记录 | 可运行版本 + 交接记录 |
+| ④ 产品实现 | 任务规划与串/并行派发 + 代理实现 + 自测 + 进度查询 + 交接记录 | 任务台账 + 可运行版本 + 交接记录 |
 | ⑤ 人工验证 | 亲自试用，人签验收 | 验收结论（含「是否发布」的选择） |
 | ⑤·发布（可选） | 问一次要不要发布；发布只发不改码 | 版本标签 + 发布记录（仅当选择发布） |
 
@@ -174,9 +178,9 @@ python -m unittest discover -s scripts/tests -v   # 全部回归测试
 
 | 对象 | 规则 | 示例 |
 |---|---|---|
-| Release 标题 | `<包名>-v<版本>` | `stable-delivery-workflow-v2.0.0` |
+| Release 标题 | `<包名>-v<版本>` | `stable-delivery-workflow-v2.1.0` |
 | Release 附件 | 固定 `<包名>.zip` | `stable-delivery-workflow.zip` |
-| Git tag | `v<版本>` | `v2.0.0` |
+| Git tag | `v<版本>` | `v2.1.0` |
 
 附件内顶层目录固定为 `<包名>/`（如 `stable-delivery-workflow/`），确保 Cursor 等要求“目录名与 `name` 一致”的工具可以直接使用。
 
@@ -192,7 +196,7 @@ gh release create vX.Y.Z stable-delivery-workflow.zip \
 
 ## 版本
 
-当前版本为 **v2.0.0**。升级说明和完整变更见 [CHANGELOG](CHANGELOG.md)。
+当前版本为 **v2.1.0**。升级说明和完整变更见 [CHANGELOG](CHANGELOG.md)。
 
 ## 来源与致谢
 

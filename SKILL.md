@@ -1,9 +1,9 @@
 ---
 name: stable-delivery-workflow
-description: 【稳定交付工作流】用五阶段闭环（环境搭建 → 产品设计 → 技术设计 → 产品实现 → 人工验证）引导 AI 编程工具交付产品。适用于启动新项目、搭建 Git 和 AGENTS.md、编写或评审产品需求与技术方案、设计数据库表、生成验收清单、跨会话交接、诊断功能偏差和运行失败、验收后发布与归档。产品和技术文档分阶段评审，AI 在技术评审前核对设计一致性。阶段四建立交接记录后执行提交门禁。发布可选。
+description: 【稳定交付工作流】用五阶段闭环（环境搭建 → 产品设计 → 技术设计 → 产品实现 → 人工验证）引导 AI 编程工具交付产品。适用于启动新项目、搭建 Git 和 AGENTS.md、编写或评审产品需求与技术方案、设计数据库表、阶段四开工前拆解开发任务明细与多智能体并行派发建议、随时以 Markdown 表格查询阶段四开发进度、生成验收清单、跨会话交接、诊断功能偏差和运行失败、验收后发布与归档。产品和技术文档分阶段评审，AI 在技术评审前核对设计一致性。阶段四先规划任务并由用户选择串行或并行开发，建立交接记录后执行提交门禁。发布可选。
 agent_created: true
 metadata:
-  version: "2.0.0"
+  version: "2.1.0"
 ---
 
 # 稳定交付工作流
@@ -25,6 +25,8 @@ metadata:
 | 流程诊断 | "AI 做的不对 / 改坏了 / 越改越乱" | references/risk-playbook.md |
 | 工程规范搭建 | "写 AGENTS.md / 设计文档 / 验收清单" | assets/ 模板 |
 | 文档评审 | “整理完需求给我看” / “技术方案先别开发” | 阶段二→三产品评审、阶段三→四技术评审（C-10） |
+| 阶段四任务规划与并行派发 | "制定阶段四开发任务明细 / 出并行开发派发建议" | 阶段四 · 4A 任务规划与派发（`references/phase-plan.md`、C-11 / C-12） |
+| 查询阶段四进度 | "查一下阶段四进度 / 目前做到哪批了 / 出进度表" | 阶段四 · 4B 进度汇总表（`scripts/phase_plan.py progress`、C-13） |
 | 跨会话交接 | "换个会话接着做 / 生成开发进度交接记录" | 阶段四 · 交接记录（`references/handoff-record.md`） |
 | 发布 / 打标签 / 归档发布记录 | "验收完了，要不要发布 / 打个 v1.2.0" | 阶段五 · 发布子流程（可选） |
 
@@ -56,13 +58,19 @@ metadata:
 - 实质性变更先暂停受影响工作，记录变更前后、原因、影响和待决事项。只复审受影响内容，旧结论不能放行新版本。纯排版和勘误免复审。新会话核对版本、原授权、未决事项和最新暂停指令。详见 `references/methodology.md` 的「评审、放行与恢复」及 C-10。
 - 完整流程放行后可运行 `python scripts/check_project.py <项目> --before-implementation` 复核记录。检查结果不能替代用户授权。经确认省略阶段二、三的精简路径沿用约定范围，核对已有设计和约束，保留 Git、自测和人工验证。
 
-### 阶段四 · 产品实现
+### 阶段四 · 产品实现（4A 任务规划与派发 → 4B 实现与进度追踪）
 
-1. 核实放行和自测能力，按 `references/handoff-record.md` 建立或刷新交接记录。新项目用 `handoff_record.py init <项目> --mode new-project`。已有项目保留上文用 `update <项目> --mode continue --context <摘要文件>`，新会话用 `update <项目> --mode new-session`。三种场景共用九节结构。
-2. 读交接记录、AGENTS.md 和适用的设计文档（含数据库设计），实现并自测（C-6 / C-9）。建立记录后，每次 commit 前暂存更新后的记录。交接信息未变时可暂存改动后执行 `check <项目> --stamp`。核实 pre-commit 已接入，否则手动执行 `check <项目> --staged`。
-3. 提交自测证据（命令、结果、commit，见 `assets/self-test-report-template.md`），由人实际冒烟验证。报错保留现场原文并复验（C-7，见 `assets/issue-report-template.md`）。
+**4A 任务规划与派发（写第一行代码之前）**：
+1. 核实放行和自测能力后，读取产品、技术及适用的数据库设计文档，按 `references/phase-plan.md` 使用 `python scripts/phase_plan.py init <项目>` 生成 `docs/phase-4-plan.md`（模板：`assets/phase-4-plan-template.md`），拆解批次、任务明细（唯一 ID、前置依赖、修改域边界、验收点）与多智能体/多会话并行派发建议（C-11）。
+2. 运行 `python scripts/phase_plan.py validate <项目>` 校验依赖无环与同批无内部依赖冲突。展示任务明细、依赖拓扑与串/并行对比建议，**由用户自主选择「串行开发」「并行开发」或「混合模式」**（或调整拆分），把选择写回台账（`execution_mode`、`mode_decision`）后才进入编码。极小需求可仅建 1 批次轻量台账。
 
-**完成标准**为自测及人工冒烟通过，每个可验证功能或修复有对应 commit，交接记录七节完整且与提交同步（`handoff_record.py check` 和 `check_project.py` H1）。
+**4B 实现、交接与进度追踪**：
+1. 按 `references/handoff-record.md` 建立或刷新交接记录（自动关联 `docs/phase-4-plan.md`）。新项目用 `handoff_record.py init <项目> --mode new-project`。已有项目保留上文用 `update <项目> --mode continue --context <摘要文件>`，新会话用 `update <项目> --mode new-session`。三种场景共用九节结构。
+2. 读交接记录、任务台账、AGENTS.md 和适用的设计文档（含数据库设计），按用户选定模式实现并自测（C-6 / C-9 / C-12）。并行开发须遵守四条护栏：契约前置、独立分支 / `git worktree` 隔离、写边界清晰、`docs/phase-4-plan.md` 与 `docs/handoff-record.md` 由主协调会话合并后统一更新。建立交接记录后，每次 commit 前暂存更新后的记录；交接信息未变时暂存改动后执行 `check <项目> --stamp`。核实 pre-commit 已接入，否则手动执行 `check <项目> --staged`。
+3. **随时查询进度**：开发中任意时刻可执行 `python scripts/phase_plan.py progress <项目>`（或按 C-13 回复），以标准 5 列 Markdown 表格展示批次进度（`⬜` 待开始 / `🚧` 进行中 / `✅` 已完成 / `⛔` 阻塞），加 `--next` 查看当前依赖已满足、可立即派发的就绪任务；完成单项后用 `phase_plan.py update <项目> --task <ID> --status done --done "<摘要>" --sync` 原子更新并刷新汇总表。
+4. 提交自测证据（命令、结果、commit，见 `assets/self-test-report-template.md`），由人实际冒烟验证。报错保留现场原文并复验（C-7，见 `assets/issue-report-template.md`）。
+
+**完成标准**为自测及人工冒烟通过，每个可验证功能或修复有对应 commit，任务台账（如已建立）校验通过且进度同步，交接记录七节完整且与提交同步（`handoff_record.py check` 和 `check_project.py` H1 / P1）。
 
 ### 阶段五 · 人工验证（含可选发布子流程）
 
@@ -87,7 +95,7 @@ metadata:
 **关键约束**（不可违背）：
 
 1. **三重护栏不可裁剪**：Git / AI 自测 / 人工验证；
-2. **决策不外包**：砍功能、选技术栈、验收结论、是否发布由用户确认，AI 只提供建议；
+2. **决策不外包**：砍功能、选技术栈、阶段四串/并行模式、验收结论、是否发布由用户确认，AI 只提供建议；
 3. **文档是唯一接口**：规格变更必须回写文档，禁止绕过文档改实现；
 4. **每个可验证功能/修复一个 commit**：随时可回退；
 5. **AI 自测通过 ≠ 无 Bug**：验收必须由人完成；
@@ -118,13 +126,14 @@ metadata:
 | 资源 | 路径 | 何时使用 |
 |---|---|---|
 | 方法论（权威） | `references/methodology.md` | 阶段细则 / 原则 / 风险 |
+| 阶段四任务规划规范 | `references/phase-plan.md` | 4A 任务拆解 / DAG 与并行派发护栏 / 进度表查询 |
 | 交接记录规范 | `references/handoff-record.md` | 场景判定 / 七节结构 / 提交门禁 |
 | 发布子流程（可选） | `references/release-subflow.md` | 触发时机 / S0–S5 / 可选约束 CN1–CN9 |
-| 提示词模板 | `references/prompt-templates.md` | 下达指令（C-1 ~ C-10） |
+| 提示词模板 | `references/prompt-templates.md` | 下达指令（C-1 ~ C-13） |
 | 风险诊断手册 | `references/risk-playbook.md` | 症状 → 根因 → 动作 |
 | 验证工具矩阵 | `references/tooling-matrix.md` | 工具自测配置（阶段一 DoD） |
-| 脚本 | `scripts/`：init_project / handoff_record / check_project / lint_references | 初始化 / 交接记录 / 取证 / 发布检查 |
-| 模板（唯一权威源） | `assets/`：AGENTS / 产品设计 / 技术方案 / 数据库设计 / 验收清单 / 问题反馈 / 发布记录 / 自测报告 / 交接记录 | 生成时 |
+| 脚本 | `scripts/`：init_project / phase_plan / handoff_record / check_project / lint_references | 初始化 / 任务规划与查进度 / 交接记录 / 取证 / 发布检查 |
+| 模板（唯一权威源） | `assets/`：AGENTS / 产品设计 / 技术方案 / 数据库设计 / 阶段四任务规划 / 验收清单 / 问题反馈 / 发布记录 / 自测报告 / 交接记录 | 生成时 |
 
 ## 注意事项
 

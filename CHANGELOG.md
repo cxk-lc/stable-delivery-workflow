@@ -3,6 +3,26 @@
 本项目遵循 Keep a Changelog 精简风格；版本语义见 README「维护者指引」：
 **patch** = 勘误 / 死链 / 措辞修复；**minor** = 能力新增；**major** = 阶段模型或护栏规则变更。
 
+## [v2.1.0] - 2026-12-19
+
+> 本次为能力新增（minor 语义）：阶段四开工前新增任务明细规划与多智能体/多会话并行派发建议，由用户自主选择串行或并行开发；开发中支持随时以标准 Markdown 表格查询阶段四任务进度。
+
+### Added
+
+- 新增 `assets/phase-4-plan-template.md`：阶段四任务规划与台账权威模板（顶部元信息、可同步批次进度汇总、依赖拓扑与串/并行派发建议、并行四条护栏、按批次组织的任务明细台账、并行回执约定）
+- 新增 `references/phase-plan.md`：阶段四 4A/4B 流程规范、状态标识（`⬜` 待开始 / `🚧` 进行中 / `✅` 已完成 / `⛔` 阻塞）、5 列 Markdown 进度汇总表聚合规则与并行开发护栏
+- 新增 `scripts/phase_plan.py`：零依赖命令行工具，支持 `init`（读取设计版本生成台账骨架）、`validate`（占位符/唯一 ID/DAG 无环/同批无内部依赖/批次顺序校验）、`progress`（输出标准 5 列 Markdown 进度表，支持 `--batch` / `--detail` / `--next` / `--sync`）与 `update`（原子更新任务状态或执行模式并同步汇总表）
+- 新增提示词模板 `C-11`（阶段四开工任务拆解与并行派发规划）、`C-12`（并行单任务子会话派发包）与 `C-13`（随时查询当前阶段进度表）
+- `check_project.py` 新增渐进式检查项 `P1`：存在 `docs/phase-4-plan.md` 时执行结构与 DAG 强校验，尚未建立时仅出 `[ℹ]` 提示以兼容存量项目
+- 新增 `scripts/tests/test_phase_plan.py`（P1–P9，全量回归测试增至 81 个）
+
+### Changed
+
+- 阶段四细分为 **4A 任务规划与派发** 与 **4B 实现、交接与进度追踪**：写代码前先拆任务、给串/并行建议并由用户选定执行模式，开发中随时可查进度表
+- `handoff_record.py` 第 7 节自动关联已存在的 `docs/phase-4-plan.md`，刷新幂等不重复
+- `SKILL.md`、`references/methodology.md`（新增风险 R15）、`references/handoff-record.md`、`references/prompt-templates.md`、`assets/AGENTS.template.md`（同步 `init_project.py` 兜底常量）、`README.md`、`lint_references.py`（R2 扫描 `phase_plan.py`）与 `build_release_zip.py` 发行清单同步更新
+- 版本号升至 2.1.0
+
 ## [v2.0.0] - 2026-12-14
 
 ### 升级说明

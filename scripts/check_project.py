@@ -16,13 +16,14 @@
     R2/R3 阶段放行  评审状态、授权及一致性依据；开工前检查时均须通过
     V1  验收清单   docs/acceptance-checklist.md 存在
     A2  自测命令   技术方案填写后，AGENTS.md 的运行/测试命令已填写
+    P1  任务计划   存在 docs/phase-4-plan.md 时：结构、DAG 无环与同批无依赖校验
     H1  交接记录   阶段四起：结构完整，后续提交有更新或本地校验证据
     V2  验收结论   验收开始后，验收结论、验收人与日期已填写
 
 提示项（ℹ，不计入通过率）:
     C1  提交粒度   最近 N 次提交的文件数分布（>15 个文件视为「一锅烩」信号）
     V3  发布（可选）发布是阶段五的可选子流程：只提示当前状态，绝不参与通过率与退出码
-    A2/H1/V2 未到对应阶段时以提示项出现，不参与通过率
+    A2/P1/H1/V2 未到对应阶段或尚未建台账时以提示项出现，不参与通过率
 
 退出码: 存在 ✗ 时返回 1，否则返回 0。
 边界: 本脚本只提供「信号」，通过 ≠ 满足验收——人工验证不可省；跳过发布同样不算未完成。
@@ -227,6 +228,20 @@ def load_handoff_validator():
         return None
 
 
+def load_phase_plan_validator():
+    """复用 phase_plan.py 的台账与 DAG 校验逻辑；文件缺失时返回 None。"""
+    path = Path(__file__).with_name("phase_plan.py")
+    if not path.is_file():
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("phase_plan_validator", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception:
+        return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="检查项目的交付护栏就绪度信号")
     parser.add_argument("target", nargs="?", default=".", help="项目目录（默认当前目录）")
@@ -367,6 +382,35 @@ def main() -> int:
                         "见 risk-playbook D4 → 在 AGENTS.md 填写运行/测试命令"))
     else:
         infos.append(("A2", "自测命令：技术方案尚未填写，暂不检查"))
+
+    # P1（渐进式）：存在阶段四任务台账时强校验结构与 DAG；尚未创建时仅提示，兼容存量项目
+    plan_rel = "docs/phase-4-plan.md"
+    plan_path = target / plan_rel
+    if plan_path.is_file():
+        plan_validator = load_phase_plan_validator()
+        if not plan_validator:
+            results.append(("P1", False, "任务计划：无法加载 phase_plan.py 校验器",
+                            "核对技能包中 scripts/phase_plan.py 是否完整"))
+        else:
+            plan_text = read_text(plan_path)
+            plan_issues = plan_validator.validate_text(plan_text)
+            if plan_issues:
+                note = "；".join(plan_issues[:3])
+                results.append(("P1", False, f"任务计划：docs/phase-4-plan.md 待修正（{note}）",
+                                "运行 python scripts/phase_plan.py validate <项目> 查看并修复"))
+            else:
+                parsed = plan_validator.parse_plan(plan_text)
+                tasks = plan_validator.all_tasks(parsed)
+                mode = parsed["meta"].get("execution_mode", "待用户选择")
+                results.append(("P1", True,
+                                f"任务计划：{len(parsed['batches'])} 批次、{len(tasks)} 项子任务，DAG 校验通过（模式：{mode}）",
+                                ""))
+    elif preflight:
+        infos.append(("P1", "任务计划：开工前检查不要求提前创建 docs/phase-4-plan.md"))
+    elif wants_implementation or (target / "docs" / "handoff-record.md").is_file():
+        infos.append(("P1", "任务计划：尚未创建 docs/phase-4-plan.md（可按 references/phase-plan.md 拆解任务并选择串/并行）"))
+    else:
+        infos.append(("P1", "任务计划：尚未进入阶段四，暂不检查"))
 
     # H1：阶段四起必须维护交接记录（结构完整 + 与代码提交同步）
     record_rel = "docs/handoff-record.md"

@@ -61,7 +61,7 @@ def check_r1(files):
 
 def check_r2():
     supported = set()
-    for name in ("init_project.py", "handoff_record.py"):
+    for name in ("init_project.py", "handoff_record.py", "phase_plan.py"):
         p = ROOT / "scripts" / name
         if p.is_file():
             supported.update(SUPPORTED.findall(p.read_text(encoding="utf-8")))

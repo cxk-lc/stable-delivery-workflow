@@ -591,8 +591,11 @@ def build_design(target, product_text, tech_text, previous):
 
     if (Path(target) / "docs" / "database-design.md").is_file():
         rows.append("| docs/database-design.md | 已存在 | 数据库表结构及与技术方案的互链见 D2 检查 |")
+    if (Path(target) / "docs" / "phase-4-plan.md").is_file():
+        rows.append("| docs/phase-4-plan.md | 已存在 | 阶段四任务明细与串/并行派发台账（进度查询见 scripts/phase_plan.py） |")
     rows.extend(table_additions(previous, "design", {
-        "文档", "docs/product-design.md", "docs/tech-design.md", "docs/database-design.md",
+        "文档", "docs/product-design.md", "docs/tech-design.md",
+        "docs/database-design.md", "docs/phase-4-plan.md",
     }))
     return rows
 
